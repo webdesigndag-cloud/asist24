@@ -786,7 +786,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/state":
                 cfg = load_config()
                 safe = {k: v for k, v in cfg.items()
-                        if k not in ("password", "deepseek_key")}
+                        if k not in ("password", "deepseek_key", "token")}
                 safe["has_credentials"] = bool(cfg.get("login") and cfg.get("password"))
                 safe["has_deepseek"] = bool(cfg.get("deepseek_key"))
                 safe["tasks"] = task_stats()
