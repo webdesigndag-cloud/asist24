@@ -563,6 +563,35 @@ def _parse_iso(value) -> str | None:
     return parsed.isoformat(timespec="minutes") if isinstance(parsed, datetime) else parsed.isoformat()
 
 
+
+URGENT_BODY_MARKERS = (
+    "срочно", "авария", "аварийн", "штраф", "блокир", "немедленно", "простой",
+    "неустойк", "сегодня", "завтра", "в течение 24", "критично", "просроч",
+)
+
+
+def _deadline_is_real(deadline: str | None, body: str) -> bool:
+    """Срок считаем настоящим, только если дата/срок есть в тексте."""
+    if not deadline:
+        return False
+    text = body or ""
+    if DATE_RE.search(text) or DAY_MONTH_RE.search(text):
+        return True
+    if REL_RE.search(text):
+        return True
+    if re.search(r"\bдо\s+\d", text, re.I):
+        return True
+    return False
+
+
+
+def _deadline_value(raw, body: str) -> str | None:
+    value = (_parse_iso(raw) or "")[:10] or None
+    if value and not _deadline_is_real(value, body):
+        return None  # модель придумала срок
+    return value
+
+
 def _normalize(parsed: dict, subject: str, body: str, engine: str) -> dict:
     kind = str(parsed.get("kind") or "task").lower()
     if kind not in ("spam", "fyi", "task", "event"):
@@ -576,6 +605,9 @@ def _normalize(parsed: dict, subject: str, body: str, engine: str) -> dict:
     priority = str(parsed.get("priority") or "normal").lower()
     if priority not in ("high", "medium", "low", "normal"):
         priority = "normal"
+    if priority == "high" and not any(m in (body or "").lower()
+                                     for m in URGENT_BODY_MARKERS):
+        priority = "medium"  # без явной срочности в тексте high не ставим
     if kind in ("spam", "fyi"):
         priority = "low"
 
@@ -589,7 +621,7 @@ def _normalize(parsed: dict, subject: str, body: str, engine: str) -> dict:
         "asks": _as_list(parsed.get("asks")),
         "actions": actions,
         "risks": _as_list(parsed.get("risks"), limit=3),
-        "deadline": (_parse_iso(parsed.get("deadline")) or "")[:10] or None,
+        "deadline": _deadline_value(parsed.get("deadline"), body),
         "priority": priority,
         "category": category,
         "sender_role": sender_role,
