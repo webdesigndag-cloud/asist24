@@ -1,0 +1,27 @@
+# секреты и локальные данные
+deploy/.env
+deploy/STATUS.md
+deploy/data/
+deploy/inbox/
+deploy/test-data/
+deploy/test-inbox/
+assistant/data/
+assistant/inbox/
+assistant/config.json
+*.db
+*.db-wal
+*.db-shm
+
+# сборочные артефакты
+android/out/
+android/keystore/
+tools/
+__pycache__/
+*.pyc
+*.pyo
+
+# служебное
+.ssh/
+*.log
+.DS_Store
+Thumbs.db

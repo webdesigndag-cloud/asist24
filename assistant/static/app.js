@@ -1,0 +1,490 @@
+/* app.js — мобильный клиент ассистента */
+'use strict';
+
+const $ = (sel) => document.querySelector(sel);
+const CACHE_KEY = 'assist.digest.v1';
+const CFG_KEY = 'assist.cfg.v1';
+const TOKEN_KEY = 'assist.token';
+
+const STATE = { tab: 'summary', digest: null, cfg: null, busy: false, install: null };
+
+const PRIORITY = {
+  high: { label: 'Срочно', cls: 'high' },
+  medium: { label: 'Важно', cls: 'medium' },
+  normal: { label: 'В работе', cls: 'normal' },
+  low: { label: 'Инфо', cls: 'low' },
+};
+
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[ch]));
+}
+
+function fmtDate(iso) {
+  if (!iso) return '';
+  const d = new Date(iso.length === 10 ? iso + 'T00:00:00' : iso);
+  if (isNaN(d)) return iso;
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(d.getDate())}.${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function fmtDay(iso) {
+  if (!iso) return '';
+  const d = new Date(iso.length === 10 ? iso + 'T00:00:00' : iso);
+  if (isNaN(d)) return iso;
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()}`;
+}
+
+function daysLeft(iso) {
+  if (!iso) return null;
+  const d = new Date(iso + 'T00:00:00');
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return Math.round((d - today) / 86400000);
+}
+
+function toast(message, isError = false) {
+  const el = $('#toast');
+  el.textContent = message;
+  el.className = 'toast show' + (isError ? ' err' : '');
+  clearTimeout(el._timer);
+  el._timer = setTimeout(() => { el.className = 'toast'; }, 3200);
+}
+
+async function api(path, options = {}, retried = false) {
+  const headers = { 'Content-Type': 'application/json' };
+  const token = getToken();
+  if (token) headers['Authorization'] = 'Bearer ' + token;
+  const response = await fetch(path, { ...options, headers: { ...headers, ...(options.headers || {}) } });
+
+  if (response.status === 401 && !retried) {
+    const entered = await askToken();
+    if (entered) {
+      setToken(entered);
+      return api(path, options, true);
+    }
+    throw new Error('Нужен токен доступа — введите его в Настройках');
+  }
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+  return data;
+}
+
+function getToken() {
+  try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; }
+}
+
+function askToken() {
+  return new Promise((resolve) => {
+    const modal = $('#token-modal');
+    const input = $('#token-input');
+    if (!modal || !input) return resolve('');
+    input.value = '';
+    modal.classList.add('show');
+    setTimeout(() => input.focus(), 60);
+
+    const finish = (value) => {
+      modal.classList.remove('show');
+      $('#token-save').onclick = null;
+      $('#token-cancel').onclick = null;
+      input.onkeydown = null;
+      resolve(value || '');
+    };
+
+    $('#token-save').onclick = () => finish(input.value.trim());
+    $('#token-cancel').onclick = () => finish('');
+    input.onkeydown = (event) => {
+      if (event.key === 'Enter') finish(input.value.trim());
+      if (event.key === 'Escape') finish('');
+    };
+  });
+}
+
+function setToken(value) {
+  try {
+    if (value) localStorage.setItem(TOKEN_KEY, value);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch (_) { /* приватный режим */ }
+}
+
+async function downloadFile(path, filename) {
+  try {
+    const headers = {};
+    const token = getToken();
+    if (token) headers['Authorization'] = 'Bearer ' + token;
+    const response = await fetch(path, { headers });
+    if (response.status === 401) {
+      toast('Нужен токен доступа — введите его выше', true);
+      return;
+    }
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  } catch (err) {
+    toast('Не удалось скачать: ' + err.message, true);
+  }
+}
+
+function downloadExport() {
+  return downloadFile('/api/export.md', `digest-${new Date().toISOString().slice(0, 10)}.md`);
+}
+
+function setBusy(busy) {
+  STATE.busy = busy;
+  const btn = $('#btn-refresh');
+  btn.classList.toggle('spin', busy);
+  btn.disabled = busy;
+}
+
+/* ---------------------------------------------------------------- summary */
+function messageCard(msg) {
+  const a = msg.analysis || {};
+  const p = PRIORITY[a.priority] || PRIORITY.normal;
+  const due = a.deadline ? `<span class="badge due">до ${fmtDay(a.deadline)}</span>` : '';
+  const tasksHtml = (msg.tasks || []).length
+    ? msg.tasks.map((t) => `
+        <label class="action ${t.done ? 'done' : ''}">
+          <input type="checkbox" data-task="${t.id}" ${t.done ? 'checked' : ''}>
+          <span>${esc(t.text)}</span>
+        </label>`).join('')
+    : '';
+
+  const risks = (a.risks || []).length
+    ? `<div class="risks">${a.risks.map(esc).join('<br>')}</div>` : '';
+
+  const links = (a.links || []).length
+    ? `<div class="hint" style="padding:0 0 8px">Ссылки: ${a.links.map((u) =>
+        `<a href="${esc(u)}" target="_blank" rel="noopener" style="color:#8db4ff">${esc(u.replace(/^https?:\/\//, '').slice(0, 40))}</a>`).join(' · ')}</div>`
+    : '';
+
+  const atts = (msg.attachments || []).length
+    ? `<div class="hint" style="padding:0 0 6px">Вложения: ${esc(msg.attachments.join(', '))}</div>` : '';
+
+  return `
+  <article class="card p-${p.cls}" data-id="${msg.id}">
+    <div class="card-head" data-expand>
+      <h3 class="card-title">${esc(msg.subject || '(без темы)')}</h3>
+      <div class="meta">
+        <span><span class="source-dot"></span> ${esc(msg.sender_name || msg.sender)}</span>
+        <span class="badge ${p.cls}">${p.label}</span>
+        ${due}
+        <span>${fmtDate(msg.ts)}</span>
+      </div>
+      ${a.summary ? `<p class="summary">${esc(a.summary)}</p>` : ''}
+    </div>
+    ${risks}
+    <div class="actions">
+      ${tasksHtml ? `<h4>Что нужно сделать</h4>${tasksHtml}` : ''}
+      ${atts}
+      ${links}
+    </div>
+    <div class="body-full">${esc(msg.body || '(пустое письмо)')}</div>
+  </article>`;
+}
+
+function renderSummary() {
+  const d = STATE.digest;
+  if (!d) return renderEmpty();
+  const messages = d.messages || [];
+  const high = messages.filter((m) => (m.analysis || {}).priority === 'high').length;
+
+  const chips = `
+    <div class="chips">
+      <div class="chip"><b>${d.counts.messages}</b><span>писем</span></div>
+      <div class="chip"><b>${d.counts.open_tasks}</b><span>дел открыто</span></div>
+      <div class="chip"><b>${high}</b><span>срочных</span></div>
+    </div>`;
+
+  const cards = messages.length
+    ? messages.map(messageCard).join('')
+    : `<div class="empty"><span class="big">📭</span>Писем пока нет.<br>Нажмите ⟳, чтобы проверить почту.</div>`;
+
+  $('#view').innerHTML = chips + cards;
+}
+
+function renderTasks() {
+  const d = STATE.digest;
+  const tasks = (d && d.tasks) || [];
+  const rows = tasks.length
+    ? tasks.map((t) => {
+        const p = PRIORITY[t.priority] || PRIORITY.normal;
+        const due = t.due ? ` · до ${fmtDay(t.due)}` : '';
+        return `
+        <div class="task-row">
+          <label class="action" style="background:transparent;padding:0;margin:0">
+            <input type="checkbox" data-task="${t.id}">
+          </label>
+          <div class="txt">
+            <div>${esc(t.text)}</div>
+            <div class="src">${esc(t.subject || t.sender || '')}${due} · <span class="badge ${p.cls}">${p.label}</span></div>
+          </div>
+        </div>`;
+      }).join('')
+    : `<div class="empty"><span class="big">✅</span>Открытых задач нет.</div>`;
+
+  $('#view').innerHTML = `
+    <div class="section-title">Добавить задачу вручную</div>
+    <div class="field"><input id="new-task" placeholder="Что сделать"></div>
+    <div class="field"><input id="new-due" type="date"></div>
+    <button class="btn" id="add-task">Добавить</button>
+    <div class="section-title">Открытые дела (${tasks.length})</div>
+    ${rows}`;
+
+  $('#add-task').addEventListener('click', async () => {
+    const text = $('#new-task').value.trim();
+    if (!text) return toast('Введите текст задачи', true);
+    try {
+      const data = await api('/api/tasks/add', {
+        method: 'POST',
+        body: JSON.stringify({ text, due: $('#new-due').value || null }),
+      });
+      STATE.digest = data.digest;
+      persist();
+      render();
+      toast('Задача добавлена');
+    } catch (err) { toast(err.message, true); }
+  });
+}
+
+function renderSettings() {
+  const cfg = STATE.cfg || {};
+  const d = STATE.digest || { counts: {} };
+  const engine = ((d.messages || []).find((m) => m.analysis) || {}).analysis || {};
+  const llm = cfg.llm || {};
+  const hasCreds = cfg.has_credentials;
+
+  $('#view').innerHTML = `
+    <div class="section-title">Доступ к серверу</div>
+    <div class="field">
+      <label>Токен доступа</label>
+      <input id="cfg-token" type="password" value="${esc(getToken())}" placeholder="нужен только для сервера в облаке">
+      <div class="hint">Если сервер развёрнут на VPS с токеном (ASSIST_TOKEN), вставьте его здесь. Локально можно оставить пустым.</div>
+    </div>
+    <div class="section-title">Доступ к почте</div>
+    <div class="field">
+      <label>Логин Яндекс.Почты</label>
+      <input id="cfg-login" value="${esc(cfg.login || '')}" placeholder="user@yandex.ru" autocomplete="username">
+    </div>
+    <div class="field">
+      <label>Пароль приложения</label>
+      <input id="cfg-password" type="password" placeholder="${hasCreds ? 'сохранён (оставьте пустым, чтобы не менять)' : 'пароль приложения'}" autocomplete="current-password">
+      <div class="hint">Создаётся на id.yandex.ru → Безопасность → Пароли приложений → «Почта». Основной пароль не подойдёт.</div>
+    </div>
+    <div class="field">
+      <label>Отправитель</label>
+      <input id="cfg-sender" value="${esc(cfg.sender || '')}" placeholder="rcrmzrd@mail.ru">
+    </div>
+    <div class="field">
+      <label>Папки (через запятую)</label>
+      <input id="cfg-folders" value="${esc(cfg.folders || 'INBOX')}">
+    </div>
+    <div class="field">
+      <label>Сколько последних писем</label>
+      <input id="cfg-limit" type="number" min="1" max="500" value="${esc(cfg.limit || 20)}">
+    </div>
+    <div class="field">
+      <label>Время утренней сводки</label>
+      <input id="cfg-time" type="time" value="${esc(cfg.digest_time || '09:00')}">
+    </div>
+    <button class="btn primary" id="save-cfg">Сохранить и проверить почту</button>
+    <div style="height:10px"></div>
+    <button class="btn" id="demo-btn">Загрузить демо-письма</button>
+    <div style="height:10px"></div>
+    <button class="btn" id="export-btn">Скачать сводку .md</button>
+    <div style="height:10px"></div>
+    <button class="btn" id="apk-btn">Скачать приложение для Android (.apk)</button>
+    ${STATE.install ? '<div style="height:10px"></div><button class="btn primary" id="install-btn">Установить на экран</button>' : ''}
+
+    <div class="section-title">Состояние</div>
+    <div class="hint">
+      Писем: ${d.counts.messages || 0} · открытых задач: ${d.counts.open_tasks || 0}<br>
+      Анализ: ${esc(llm.provider ? llm.provider + ' · ' + llm.model : 'эвристика (без LLM)')}<br>
+      Сервер: ${location.host}
+    </div>
+    <div class="section-title">Как установить на Android</div>
+    <div class="hint">
+      1. Нажмите «Скачать приложение для Android (.apk)» выше — файл скачается на телефон.<br>
+      2. Откройте его и разрешите установку из этого источника.<br>
+      3. При первом запуске укажите адрес сервера (${location.host}).<br>
+      Альтернатива без APK: Chrome → ⋮ → «Добавить на главный экран».
+    </div>`;
+
+  $('#save-cfg').addEventListener('click', async () => {
+    const payload = {
+      login: $('#cfg-login').value.trim(),
+      sender: $('#cfg-sender').value.trim(),
+      folders: $('#cfg-folders').value.trim(),
+      limit: parseInt($('#cfg-limit').value, 10) || 20,
+      digest_time: $('#cfg-time').value || '09:00',
+    };
+    const pwd = $('#cfg-password').value.trim();
+    if (pwd) payload.password = pwd;
+    const typedToken = $('#cfg-token').value.trim();
+    if (typedToken !== getToken()) setToken(typedToken);
+    try {
+      await api('/api/settings', { method: 'POST', body: JSON.stringify(payload) });
+      STATE.cfg = await api('/api/state');
+      if (!STATE.cfg.has_credentials) {
+        toast('Настройки сохранены, но нет пароля', true);
+        return render();
+      }
+      await doRefresh(true);
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $('#demo-btn').addEventListener('click', async () => {
+    try {
+      const data = await api('/api/demo', { method: 'POST', body: '{}' });
+      STATE.digest = data.digest;
+      persist();
+      setTab('summary');
+      toast(`Демо: добавлено писем ${data.added}`);
+    } catch (err) { toast(err.message, true); }
+  });
+
+  if (STATE.install) {
+    $('#install-btn').addEventListener('click', async () => {
+      STATE.install.prompt();
+      await STATE.install.userChoice;
+      STATE.install = null;
+    });
+  }
+}
+
+function renderEmpty() {
+  $('#view').innerHTML = `<div class="empty"><span class="big">⏳</span>Нет данных.<br>Проверьте почту кнопкой ⟳.</div>`;
+}
+
+/* ------------------------------------------------------------------ state */
+function persist() {
+  try {
+    if (STATE.digest) localStorage.setItem(CACHE_KEY, JSON.stringify(STATE.digest));
+    if (STATE.cfg) localStorage.setItem(CFG_KEY, JSON.stringify(STATE.cfg));
+  } catch (_) { /* переполнение хранилища не критично */ }
+}
+
+function restore() {
+  try {
+    const d = localStorage.getItem(CACHE_KEY);
+    const c = localStorage.getItem(CFG_KEY);
+    if (d) STATE.digest = JSON.parse(d);
+    if (c) STATE.cfg = JSON.parse(c);
+  } catch (_) { /* ignore */ }
+}
+
+function render() {
+  if (STATE.tab === 'summary') renderSummary();
+  else if (STATE.tab === 'tasks') renderTasks();
+  else renderSettings();
+  bindCommon();
+  updateSubtitle();
+}
+
+function bindCommon() {
+  document.querySelectorAll('[data-expand]').forEach((head) => {
+    head.addEventListener('click', (event) => {
+      if (event.target.closest('[data-task]')) return;
+      head.closest('.card').classList.toggle('open');
+    });
+  });
+  document.querySelectorAll('[data-task]').forEach((box) => {
+    box.addEventListener('change', async (event) => {
+      event.stopPropagation();
+      const id = box.dataset.task;
+      const done = box.checked;
+      try {
+        await api('/api/tasks/toggle', {
+          method: 'POST',
+          body: JSON.stringify({ id: Number(id), done }),
+        });
+        box.closest('.action').classList.toggle('done', done);
+        await loadDigest();
+        toast(done ? 'Отмечено выполненным' : 'Возвращено в работу');
+      } catch (err) { toast(err.message, true); box.checked = !done; }
+    });
+  });
+}
+
+function updateSubtitle() {
+  const d = STATE.digest;
+  const when = d && d.generated_at ? fmtDate(d.generated_at) : '—';
+  $('#subtitle').textContent = `обновлено ${when}`;
+}
+
+function setTab(tab) {
+  STATE.tab = tab;
+  document.querySelectorAll('nav.tabs button').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tab === tab);
+  });
+  render();
+}
+
+async function loadDigest() {
+  try {
+    STATE.digest = await api('/api/digest');
+    document.body.classList.remove('is-offline');
+    persist();
+  } catch (err) {
+    document.body.classList.add('is-offline');
+    if (!STATE.digest) toast('Сервер недоступен', true);
+  }
+  render();
+}
+
+async function doRefresh(quiet = false) {
+  if (STATE.busy) return;
+  setBusy(true);
+  try {
+    const data = await api('/api/refresh', { method: 'POST', body: '{}' });
+    STATE.digest = data.digest;
+    document.body.classList.remove('is-offline');
+    persist();
+    render();
+    const newCount = data.stats.new || 0;
+    toast(quiet ? 'Готово' : `Новых писем: ${newCount}, разобрано: ${data.stats.analyzed || 0}`);
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    setBusy(false);
+  }
+}
+
+/* ------------------------------------------------------------------- init */
+async function init() {
+  restore();
+  const params = new URLSearchParams(location.search);
+  if (params.get('tab')) STATE.tab = params.get('tab');
+
+  document.querySelectorAll('nav.tabs button').forEach((btn) => {
+    btn.addEventListener('click', () => setTab(btn.dataset.tab));
+  });
+  $('#btn-refresh').addEventListener('click', () => doRefresh());
+
+  window.addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault();
+    STATE.install = event;
+    if (STATE.tab === 'settings') render();
+  });
+
+  window.addEventListener('online', () => document.body.classList.remove('is-offline'));
+
+  render();
+  try { STATE.cfg = await api('/api/state'); } catch (_) { /* offline */ }
+  await loadDigest();
+
+  if (navigator.serviceWorker) {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }
+}
+
+init();

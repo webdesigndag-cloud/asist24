@@ -1,0 +1,10 @@
+# Не тащим в образ локальный тулчейн и данные
+tools/
+**/__pycache__/
+**/*.pyc
+assistant/data/
+assistant/inbox/
+android/out/*.idsig
+android/keystore/
+*.log
+.git/

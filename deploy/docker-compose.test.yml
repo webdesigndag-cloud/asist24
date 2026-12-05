@@ -1,0 +1,21 @@
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    environment:
+      ASSIST_TOKEN: "${ASSIST_TOKEN:?нужен токен в deploy/.env}"
+      TZ: "${TZ:-Europe/Moscow}"
+      DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
+      LLM_PROVIDER: "${LLM_PROVIDER:-deepseek}"
+    volumes:
+      - ./test-data:/app/assistant/data
+      - ./test-inbox:/app/assistant/inbox
+    ports:
+      - "8080:8765"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"

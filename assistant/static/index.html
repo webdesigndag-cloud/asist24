@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1220">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Ассистент</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<header class="top">
+  <div style="flex:1">
+    <h1>Ассистент <span class="sub" id="subtitle">загрузка…</span></h1>
+  </div>
+  <button class="icon-btn" id="btn-refresh" title="Обновить">⟳</button>
+</header>
+
+<div class="offline">Нет связи с сервером — показаны сохранённые данные</div>
+
+<main id="view"></main>
+
+<nav class="tabs">
+  <button data-tab="summary" class="active"><span class="ico">◧</span>Сводка</button>
+  <button data-tab="tasks"><span class="ico">✓</span>Задачи</button>
+  <button data-tab="settings"><span class="ico">⚙</span>Настройки</button>
+</nav>
+
+<div class="toast" id="toast"></div>
+
+<div class="modal" id="token-modal">
+  <div class="modal-box">
+    <h3>Токен доступа</h3>
+    <p class="hint">Сервер в облаке защищён токеном. Он указан в файле <code>deploy/.env</code> на компьютере или в сообщении от ассистента.</p>
+    <input id="token-input" type="password" placeholder="вставьте токен" autocomplete="off">
+    <div class="modal-actions">
+      <button class="btn ghost" id="token-cancel">Отмена</button>
+      <button class="btn primary" id="token-save">Войти</button>
+    </div>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>
