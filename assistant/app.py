@@ -405,6 +405,9 @@ def analyze_pending(limit: int = 40) -> int:
         title = (result.get("task_title") or "").strip()
         if not title and steps:
             title = steps[0]
+        if not title and result.get("kind") in ("task", "event"):
+            fallback = (result.get("summary") or "").strip()
+            title = fallback[:120] if fallback else ""
         if result.get("kind") in ("task", "event") and title:
             if planned_date is None:
                 planned_date = next_free_day(conn, cfg)
