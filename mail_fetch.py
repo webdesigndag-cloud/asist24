@@ -348,9 +348,23 @@ def send_id(imap):
         pass
 
 
+class IPv4IMAP4_SSL(imaplib.IMAP4_SSL):
+    """IMAP по IPv4: на VPS часто нет маршрута в IPv6, а Яндекс отдаёт AAAA первым."""
+
+    def _create_socket(self, timeout):
+        try:
+            info = socket.getaddrinfo(self.host, self.port, socket.AF_INET,
+                                      socket.SOCK_STREAM)
+            address = info[0][4][0]
+            sock = socket.create_connection((address, self.port), timeout)
+        except OSError:
+            sock = socket.create_connection((self.host, self.port), timeout)
+        return self.ssl_context.wrap_socket(sock, server_hostname=self.host)
+
+
 def imap_connect(host: str, port: int, login: str, password: str):
     ctx = ssl.create_default_context()
-    imap = imaplib.IMAP4_SSL(host, port, ssl_context=ctx, timeout=45)
+    imap = IPv4IMAP4_SSL(host, port, ssl_context=ctx, timeout=45)
     try:
         imap.login(login, password)
     except imaplib.IMAP4.error as exc:
