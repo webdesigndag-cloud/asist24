@@ -42,6 +42,7 @@ DB_FILE = DATA / "assistant.db"
 
 sys.path.insert(0, str(ROOT))
 import mail_fetch as mf  # noqa: E402
+import analyze as analyze_mod
 from analyze import analyze_message, ping as llm_ping, provider_status  # noqa: E402
 
 PRIORITY_ORDER = {"high": 0, "medium": 1, "normal": 2, "low": 3}
@@ -795,6 +796,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(safe)
             if path == "/api/digest":
                 return self._json(digest())
+            if path == "/api/llm/error":
+                return self._json(dict(analyze_mod.LAST_ERROR))
             if path == "/api/llm/check":
                 return self._json(llm_ping())
             if path == "/api/calendar":

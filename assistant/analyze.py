@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import traceback
 import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta
@@ -348,6 +349,8 @@ PROMPT = """Ты — продвинутый персональный ассис�
 
 PROVIDERS_ORDER = ("deepseek", "anthropic", "gemini")
 
+LAST_ERROR = {"error": None, "at": None, "count": 0}
+
 
 def _read_key(env_names, filename: str) -> str:
     for name in env_names:
@@ -620,8 +623,11 @@ def analyze_message(subject: str, sender: str, body: str, chat: bool = False,
     if config:
         try:
             return _llm_analyze(config, subject, sender, body, chat=chat, source=source)
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            LAST_ERROR["error"] = f"{type(exc).__name__}: {exc}"
+            LAST_ERROR["at"] = datetime.now().isoformat(timespec="seconds")
+            LAST_ERROR["count"] = int(LAST_ERROR.get("count") or 0) + 1
+            traceback.print_exc()
     result = heuristic(body, subject, sender, chat=chat)
     result["source"] = source
     return result
