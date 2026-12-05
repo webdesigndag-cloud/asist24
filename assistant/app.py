@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import argparse
+import imaplib
 import json
 import mimetypes
 import os
@@ -250,9 +251,13 @@ def collect_mail(cfg: dict) -> dict:
     imap_host = str(cfg.get("imap_host") or "imap.yandex.ru")
     imap_port = int(cfg.get("imap_port") or 993)
     connect_host = str(cfg.get("imap_connect_host") or "").strip() or None
-    imap = mf.imap_connect(imap_host, imap_port, cfg["login"], cfg["password"],
-                           connect_host=connect_host,
-                           tls=str(cfg.get("imap_tls") or "ssl"))
+    imap_tls = str(cfg.get("imap_tls") or "ssl")
+
+    def open_imap():
+        return mf.imap_connect(imap_host, imap_port, cfg["login"], cfg["password"],
+                               connect_host=connect_host, tls=imap_tls)
+
+    imap = open_imap()
     try:
         for folder in [f.strip() for f in str(cfg.get("folders") or "INBOX").split(",") if f.strip()]:
             box = mf.imap_utf7_encode(folder)
@@ -264,9 +269,21 @@ def collect_mail(cfg: dict) -> dict:
             uids = uids[-int(cfg.get("limit") or 20):]
             added = 0
             for uid in uids:
-                raw = mf.fetch_raw(imap, uid)
+                raw = None
+                for attempt in (1, 2):
+                    try:
+                        raw = mf.fetch_raw(imap, uid)
+                        break
+                    except (imaplib.IMAP4.abort, OSError) as exc:
+                        print(f"[imap] обрыв на {uid}: {exc}; переподключаюсь")
+                        try:
+                            imap = open_imap()
+                            imap.select(box, readonly=True)
+                        except Exception:
+                            traceback.print_exc()
                 if raw is None:
                     continue
+                time.sleep(0.15)
                 letter = mf.parse_letter(raw, uid, folder, 20000)
                 ext_id = letter["message_id"] or f"{folder}:{uid}"
                 atts = [name for name, _ in letter["attachments"]]
