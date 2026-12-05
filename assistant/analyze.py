@@ -568,7 +568,7 @@ def _normalize(parsed: dict, subject: str, body: str, engine: str) -> dict:
         "asks": _as_list(parsed.get("asks")),
         "actions": actions,
         "risks": _as_list(parsed.get("risks"), limit=3),
-        "deadline": _parse_iso(parsed.get("deadline")),
+        "deadline": (_parse_iso(parsed.get("deadline")) or "")[:10] or None,
         "priority": priority,
         "category": category,
         "sender_role": sender_role,
