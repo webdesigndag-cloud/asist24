@@ -352,6 +352,7 @@ def save_attachments(msg_id: int, attachments: list) -> int:
 
 def analyze_pending(limit: int = 40) -> int:
     conn = db()
+    cfg = load_config()
     rows = conn.execute(
         "SELECT * FROM messages WHERE analyzed = 0 ORDER BY ts DESC LIMIT ?", (limit,)
     ).fetchall()
@@ -384,6 +385,8 @@ def analyze_pending(limit: int = 40) -> int:
              result.get("event_start"), result.get("event_end")),
         )
         planned_date, start_time = task_slot(result)
+        if planned_date is None and result.get("kind") == "task":
+            planned_date = next_free_day(conn, cfg)
         for action in result.get("actions", []):
             conn.execute(
                 """INSERT OR IGNORE INTO tasks
@@ -400,6 +403,22 @@ def analyze_pending(limit: int = 40) -> int:
     return done
 
 
+
+def next_free_day(conn, cfg: dict, start: date | None = None) -> str:
+    """Ближайший день, где меньше max_per_day открытых задач."""
+    max_per_day = max(1, int(cfg.get("max_per_day") or 4))
+    day = start or date.today()
+    for _ in range(90):
+        iso = day.isoformat()
+        count = conn.execute(
+            "SELECT COUNT(*) FROM tasks WHERE done = 0 AND planned_date = ?",
+            (iso,)).fetchone()[0]
+        if count < max_per_day:
+            return iso
+        day += timedelta(days=1)
+    return date.today().isoformat()
+
+
 def task_slot(result: dict) -> tuple[str | None, str | None]:
     """Куда поставить задачу в календаре: дата и время."""
     event_start = result.get("event_start")
@@ -414,8 +433,7 @@ def task_slot(result: dict) -> tuple[str | None, str | None]:
         return str(deadline)[:10], None
     if result.get("kind") in ("spam", "fyi"):
         return None, None
-    # задача без явного срока — ставим на сегодня, потом разложит автоплан
-    return date.today().isoformat(), None
+    return None, None
 
 
 def refresh(cfg: dict) -> dict:
