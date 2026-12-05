@@ -194,9 +194,12 @@ def _hit(text: str, markers) -> bool:
 
 
 # ---------------------------------------------------------------- эвристика
-def heuristic(text: str, subject: str = "", sender: str = "", chat: bool = False) -> dict:
+def heuristic(text: str, subject: str = "", sender: str = "", chat: bool = False,
+              attachment_text: str = "") -> dict:
     today = date.today()
-    body = text or ""
+    body = (text or "")
+    if attachment_text:
+        body = body + "\n\n" + attachment_text
     sentences = _sentences(body)
     lowered = body.lower()
 
@@ -342,6 +345,8 @@ PROMPT = """Ты — продвинутый персональный ассис�
   «в течение недели») — обязательно заполни, не оставляй null;
 - priority high: дедлайны < 24 часов, аварии, руководство, ключевые клиенты;
   medium: дедлайн в течение недели; low: неспешные просьбы и рассылки;
+- если во вложении есть требования, сроки, поручения или таблицы с данными —
+  учитывай их при создании задач; при ссылке на файл указывай его имя;
 - названия задач: глагол + объект, до 60 символов, без «нужно» и «прошу»;
 - категория: деньги/счета/штрафы → finance, врач/аптека → health.
 
@@ -352,6 +357,9 @@ PROMPT = """Ты — продвинутый персональный ассис�
 
 Текст сообщения:
 {body}
+
+Текст вложений (PDF/Word/Excel, извлечённый):
+{attachments}
 """
 
 PROVIDERS_ORDER = ("deepseek", "anthropic", "gemini")
@@ -587,13 +595,25 @@ def _normalize(parsed: dict, subject: str, body: str, engine: str) -> dict:
 
 
 def _llm_analyze(config: dict, subject: str, sender: str, body: str,
-                 chat: bool = False, source: str = "mail") -> dict:
+                 chat: bool = False, source: str = "mail",
+                 attachments: list | None = None) -> dict:
+    attachment_text = ""
+    if attachments:
+        chunks = []
+        for item in attachments[:6]:
+            name = item.get("filename") or "файл"
+            content = (item.get("text") or "").strip()
+            if content:
+                chunks.append(f"--- {name} ---\n{content}")
+        if chunks:
+            attachment_text = "\n\n".join(chunks)[:12000]
     prompt = render_prompt(
         today=date.today().isoformat(),
         source=source,
         sender=sender or "-",
         subject=subject or "-",
         body=(("Транскрипт чата.\n" if chat else "") + (body or ""))[:12000],
+        attachments=attachment_text or "нет вложений",
     )
     try:
         raw = CALLERS[config["name"]](config, prompt)
@@ -632,18 +652,22 @@ def ping() -> dict:
 
 
 def analyze_message(subject: str, sender: str, body: str, chat: bool = False,
-                    source: str = "mail") -> dict:
+                    source: str = "mail", attachments: list | None = None) -> dict:
     """Основная точка входа: LLM при наличии ключа, иначе эвристика."""
     config = provider_config()
     if config:
         try:
-            return _llm_analyze(config, subject, sender, body, chat=chat, source=source)
+            return _llm_analyze(config, subject, sender, body, chat=chat,
+                                 source=source, attachments=attachments)
         except Exception as exc:  # noqa: BLE001
             LAST_ERROR["error"] = f"{type(exc).__name__}: {exc}"
             LAST_ERROR["at"] = datetime.now().isoformat(timespec="seconds")
             LAST_ERROR["count"] = int(LAST_ERROR.get("count") or 0) + 1
             traceback.print_exc()
-    result = heuristic(body, subject, sender, chat=chat)
+    attachment_text = "\n".join(
+        (item.get("text") or "") for item in (attachments or []) if item.get("text"))
+    result = heuristic(body, subject, sender, chat=chat,
+                       attachment_text=attachment_text[:8000])
     result["source"] = source
     return result
 

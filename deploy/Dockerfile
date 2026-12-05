@@ -11,6 +11,8 @@ COPY mail_fetch.py ./mail_fetch.py
 COPY assistant ./assistant
 COPY android ./android
 
+RUN pip install --no-cache-dir pypdf python-docx openpyxl
+
 RUN mkdir -p /app/assistant/data /app/assistant/inbox
 
 EXPOSE 8765

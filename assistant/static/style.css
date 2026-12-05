@@ -467,3 +467,33 @@ textarea {
   font: inherit;
   resize: vertical;
 }
+
+/* ---------------------------------------------------------- вложения */
+.attach-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 0 10px;
+}
+.attach {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--card-2);
+  border: 1px solid var(--line);
+  color: var(--text);
+  text-decoration: none;
+  font-size: 12.5px;
+}
+.attach:active { opacity: .75; }
+.attach-icon { font-size: 15px; line-height: 1; }
+.attach-name {
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.attach-size { color: var(--muted); font-size: 11px; }

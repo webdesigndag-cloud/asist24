@@ -30,7 +30,7 @@ from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import urllib.request
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 BASE = Path(__file__).resolve().parent
 ROOT = BASE.parent
@@ -39,10 +39,12 @@ DATA = BASE / "data"
 CONFIG_FILE = DATA / "config.json"       # в облаке живёт в volume
 LEGACY_CONFIG = BASE / "config.json"     # старый путь, для локального запуска
 DB_FILE = DATA / "assistant.db"
+ATTACH_DIR = DATA / "attachments"
 
 sys.path.insert(0, str(ROOT))
 import mail_fetch as mf  # noqa: E402
 import analyze as analyze_mod
+import extract
 from analyze import analyze_message, ping as llm_ping, provider_status  # noqa: E402
 
 PRIORITY_ORDER = {"high": 0, "medium": 1, "normal": 2, "low": 3}
@@ -167,6 +169,19 @@ def init_db() -> None:
             engine TEXT
         );
 
+        CREATE TABLE IF NOT EXISTS attachments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            msg_id INTEGER,
+            filename TEXT NOT NULL,
+            mime TEXT DEFAULT '',
+            size INTEGER DEFAULT 0,
+            path TEXT NOT NULL,
+            text TEXT DEFAULT '',
+            note TEXT DEFAULT '',
+            chars INTEGER DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS tasks (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             msg_id INTEGER,
@@ -267,6 +282,7 @@ def collect_mail(cfg: dict) -> dict:
                 )
                 if cur.rowcount:
                     added += 1
+                    save_attachments(cur.lastrowid, letter["attachments"])
             conn = db()
             conn.commit()
             stats["fetched"] += len(uids)
@@ -280,6 +296,43 @@ def collect_mail(cfg: dict) -> dict:
     return stats
 
 
+
+def _safe_name(filename: str) -> str:
+    import re as _re
+    name = _re.sub(r"[\\/:*?\"<>|]+", "_", filename or "file").strip() or "file"
+    return name[:120]
+
+
+def save_attachments(msg_id: int, attachments: list) -> int:
+    """Складывает файлы на диск и извлекает из них текст."""
+    if not attachments:
+        return 0
+    conn = db()
+    folder = ATTACH_DIR / str(msg_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    saved = 0
+    for filename, data in attachments[:10]:
+        if not data or len(data) > 15 * 1024 * 1024:
+            continue
+        name = _safe_name(filename)
+        target = folder / name
+        counter = 1
+        while target.exists():
+            target = folder / f"{counter}_{name}"
+            counter += 1
+        target.write_bytes(data)
+        result = extract.extract_text(name, data)
+        conn.execute(
+            """INSERT INTO attachments
+               (msg_id, filename, mime, size, path, text, note, chars, created_at)
+               VALUES (?,?,?,?,?,?,?,?,?)""",
+            (msg_id, name, "", len(data), str(target.relative_to(DATA)),
+             result["text"], result["note"], result["chars"], now_iso()))
+        saved += 1
+    conn.commit()
+    return saved
+
+
 def analyze_pending(limit: int = 40) -> int:
     conn = db()
     rows = conn.execute(
@@ -288,9 +341,14 @@ def analyze_pending(limit: int = 40) -> int:
     done = 0
     for row in rows:
         try:
+            attachment_rows = conn.execute(
+                "SELECT filename, text, note FROM attachments WHERE msg_id = ?",
+                (row["id"],)).fetchall()
+            attachments = [dict(item) for item in attachment_rows]
             result = analyze_message(
                 row["subject"], row["sender"], row["body"],
-                chat=(row["source"] == "whatsapp"), source=row["source"])
+                chat=(row["source"] == "whatsapp"), source=row["source"],
+                attachments=attachments)
         except Exception:
             traceback.print_exc()
             continue
@@ -366,6 +424,10 @@ def row_to_message(row) -> dict:
     tasks = conn.execute(
         "SELECT * FROM tasks WHERE msg_id = ? ORDER BY id",
         (row["id"],)).fetchall()
+    attachment_rows = conn.execute(
+        """SELECT id, filename, mime, size, chars, note, path
+           FROM attachments WHERE msg_id = ? ORDER BY id""",
+        (row["id"],)).fetchall()
     data = {
         "id": row["id"],
         "source": row["source"],
@@ -379,6 +441,7 @@ def row_to_message(row) -> dict:
         "analyzed": bool(row["analyzed"]),
         "analysis": None,
         "tasks": [dict(t) for t in tasks],
+        "attachments": [dict(a) for a in attachment_rows],
     }
     if analysis:
         data["analysis"] = {
@@ -809,6 +872,31 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(dict(analyze_mod.LAST_ERROR))
             if path == "/api/llm/check":
                 return self._json(llm_ping())
+            if path == "/api/attachment":
+                query = parse_qs(urlparse(self.path).query)
+                try:
+                    att_id = int((query.get("id") or ["0"])[0])
+                except ValueError:
+                    att_id = 0
+                row = db().execute(
+                    "SELECT filename, mime, path FROM attachments WHERE id = ?",
+                    (att_id,)).fetchone()
+                if not row:
+                    return self._text("Файл не найден", 404)
+                file_path = DATA / row["path"]
+                if not file_path.exists():
+                    return self._text("Файл удалён с диска", 404)
+                data = file_path.read_bytes()
+                ctype = mimetypes.guess_type(row["filename"])[0] or "application/octet-stream"
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header(
+                    "Content-Disposition",
+                    "inline; filename*=UTF-8''" + quote(row["filename"]))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if path == "/api/calendar":
                 query = parse_qs(urlparse(self.path).query)
                 today = date.today()

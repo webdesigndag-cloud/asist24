@@ -167,8 +167,16 @@ function messageCard(msg) {
         `<a href="${esc(u)}" target="_blank" rel="noopener" style="color:#8db4ff">${esc(u.replace(/^https?:\/\//, '').slice(0, 40))}</a>`).join(' · ')}</div>`
     : '';
 
+  const token = getToken();
   const atts = (msg.attachments || []).length
-    ? `<div class="hint" style="padding:0 0 6px">Вложения: ${esc(msg.attachments.join(', '))}</div>` : '';
+    ? `<div class="attach-list">${msg.attachments.map((file) => `
+        <a class="attach" target="_blank" rel="noopener"
+           title="${esc(file.note || file.filename)}"
+           href="/api/attachment?id=${file.id}${token ? '&token=' + encodeURIComponent(token) : ''}">
+          <span class="attach-icon">${attachIcon(file.filename)}</span>
+          <span class="attach-name">${esc(file.filename)}</span>
+          <span class="attach-size">${formatSize(file.size)}</span>
+        </a>`).join('')}</div>` : '';
 
   return `
   <article class="card p-${p.cls}" data-id="${msg.id}">
@@ -192,6 +200,23 @@ function messageCard(msg) {
     </div>
     <div class="body-full">${esc(msg.body || '(пустое письмо)')}</div>
   </article>`;
+}
+
+function attachIcon(name) {
+  const lower = String(name || '').toLowerCase();
+  if (lower.endsWith('.pdf')) return '📕';
+  if (lower.endsWith('.doc') || lower.endsWith('.docx')) return '📘';
+  if (lower.endsWith('.xls') || lower.endsWith('.xlsx') || lower.endsWith('.csv')) return '📗';
+  if (/\.(zip|rar|7z)$/.test(lower)) return '🗜';
+  if (/\.(png|jpg|jpeg|gif|bmp|tif|tiff)$/.test(lower)) return '🖼';
+  return '📄';
+}
+
+function formatSize(bytes) {
+  const size = Number(bytes) || 0;
+  if (size >= 1024 * 1024) return (size / 1024 / 1024).toFixed(1) + ' МБ';
+  if (size >= 1024) return Math.round(size / 1024) + ' КБ';
+  return size + ' Б';
 }
 
 function renderSummary() {
