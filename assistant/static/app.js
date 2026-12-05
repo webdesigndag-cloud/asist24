@@ -300,6 +300,13 @@ function renderSettings() {
     </div>
     <button class="btn primary" id="save-cfg">Сохранить и проверить почту</button>
 
+    <div class="section-title">Анализ сообщений (DeepSeek)</div>
+    <div class="field">
+      <label>Ключ DeepSeek</label>
+      <input id="cfg-deepseek" type="password" placeholder="${cfg.has_deepseek ? 'сохранён (оставьте пустым)' : 'sk-...'}">
+      <div class="hint">platform.deepseek.com → API keys. Без ключа работает встроенная эвристика; с ключом — семантический разбор по роли ассистента.</div>
+    </div>
+
     <div class="section-title">Календарь и автоплан</div>
     <div class="field">
       <label>Максимум задач в день</label>
@@ -361,6 +368,8 @@ function renderSettings() {
     };
     const pwd = $('#cfg-password').value.trim();
     if (pwd) payload.password = pwd;
+    const deepseek = $('#cfg-deepseek').value.trim();
+    if (deepseek) payload.deepseek_key = deepseek;
     const typedToken = $('#cfg-token').value.trim();
     if (typedToken !== getToken()) setToken(typedToken);
     try {

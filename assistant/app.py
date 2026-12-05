@@ -54,6 +54,7 @@ DEFAULT_CONFIG = {
     "limit": 20,
     "digest_time": "09:00",
     "last_digest_date": "",
+    "deepseek_key": "",
     # телеграм
     "telegram_token": "",
     "telegram_enabled": False,
@@ -99,6 +100,17 @@ def auth_token(cfg: dict | None = None) -> str:
                 except Exception:
                     cfg = {}
     return str(cfg.get("token") or "").strip()
+
+
+def apply_llm_env(cfg: dict) -> None:
+    """Ключ DeepSeek, сохранённый через интерфейс, подкладываем в окружение."""
+    key = str(cfg.get("deepseek_key") or "").strip()
+    if key:
+        os.environ["DEEPSEEK_API_KEY"] = key
+        os.environ.setdefault("LLM_PROVIDER", "deepseek")
+    cfg_token = str(cfg.get("telegram_token") or "").strip()
+    if cfg_token:
+        os.environ["TELEGRAM_BOT_TOKEN"] = cfg_token
 
 
 def save_config(cfg: dict) -> None:
@@ -773,8 +785,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/state":
                 cfg = load_config()
-                safe = {k: v for k, v in cfg.items() if k != "password"}
+                safe = {k: v for k, v in cfg.items()
+                        if k not in ("password", "deepseek_key")}
                 safe["has_credentials"] = bool(cfg.get("login") and cfg.get("password"))
+                safe["has_deepseek"] = bool(cfg.get("deepseek_key"))
                 safe["tasks"] = task_stats()
                 safe["llm"] = provider_status()
                 return self._json(safe)
@@ -820,7 +834,7 @@ class Handler(BaseHTTPRequestHandler):
                 payload = self._body()
                 cfg = load_config()
                 for key in ("login", "password", "sender", "folders", "digest_time",
-                            "telegram_token", "day_start"):
+                            "telegram_token", "day_start", "deepseek_key"):
                     if key in payload and payload[key] is not None:
                         cfg[key] = str(payload[key]).strip()
                 for flag in ("telegram_enabled", "auto_plan"):
@@ -830,6 +844,7 @@ class Handler(BaseHTTPRequestHandler):
                     if number in payload and payload[number] not in (None, ""):
                         cfg[number] = max(1, min(500, int(payload[number])))
                 save_config(cfg)
+                apply_llm_env(cfg)
                 return self._json({"ok": True,
                                    "has_credentials": bool(cfg["login"] and cfg["password"])})
 
@@ -989,6 +1004,7 @@ def main():
         pass
 
     init_db()
+    apply_llm_env(load_config())
     if args.demo:
         added = seed_demo()
         print(f"Демо-писем добавлено: {added}")
