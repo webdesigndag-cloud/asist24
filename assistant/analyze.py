@@ -366,6 +366,14 @@ def _read_key(env_names, filename: str) -> str:
     return ""
 
 
+def render_prompt(**values) -> str:
+    """Подстановка без str.format: в промпте есть JSON-скобки."""
+    result = PROMPT
+    for key, value in values.items():
+        result = result.replace("{" + key + "}", str(value))
+    return result
+
+
 def provider_config() -> dict | None:
     configs = {
         "deepseek": {
@@ -573,7 +581,7 @@ def _normalize(parsed: dict, subject: str, body: str, engine: str) -> dict:
 
 def _llm_analyze(config: dict, subject: str, sender: str, body: str,
                  chat: bool = False, source: str = "mail") -> dict:
-    prompt = PROMPT.format(
+    prompt = render_prompt(
         today=date.today().isoformat(),
         source=source,
         sender=sender or "-",
