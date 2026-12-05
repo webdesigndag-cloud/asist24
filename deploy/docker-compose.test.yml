@@ -12,6 +12,8 @@ services:
     volumes:
       - ./test-data:/app/assistant/data
       - ./test-inbox:/app/assistant/inbox
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "8080:8765"
     logging:
