@@ -170,6 +170,15 @@ def init_db() -> None:
             engine TEXT
         );
 
+        CREATE TABLE IF NOT EXISTS task_steps (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id INTEGER NOT NULL,
+            text TEXT NOT NULL,
+            done INTEGER DEFAULT 0,
+            ord INTEGER DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS attachments (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             msg_id INTEGER,
@@ -198,12 +207,15 @@ def init_db() -> None:
 
     # мягкие миграции: добавляем колонки, если их ещё нет
     added = ensure_columns(conn, "analyses", {
+        "theses": "TEXT",
+        "task_title": "TEXT DEFAULT ''",
         "kind": "TEXT DEFAULT 'task'",
         "category": "TEXT DEFAULT 'work'",
         "sender_role": "TEXT DEFAULT 'unknown'",
         "event_start": "TEXT",
         "event_end": "TEXT",
     })
+    ensure_columns(conn, "attachments", {"pii": "INTEGER DEFAULT 0"})
     ensure_columns(conn, "tasks", {
         "category": "TEXT DEFAULT 'work'",
         "planned_date": "TEXT",
@@ -341,10 +353,11 @@ def save_attachments(msg_id: int, attachments: list) -> int:
         result = extract.extract_text(name, data)
         conn.execute(
             """INSERT INTO attachments
-               (msg_id, filename, mime, size, path, text, note, chars, created_at)
-               VALUES (?,?,?,?,?,?,?,?,?)""",
+               (msg_id, filename, mime, size, path, text, note, chars, pii, created_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
             (msg_id, name, "", len(data), str(target.relative_to(DATA)),
-             result["text"], result["note"], result["chars"], now_iso()))
+             result["text"], result["note"], result["chars"],
+             1 if result.get("pii") else 0, now_iso()))
         saved += 1
     conn.commit()
     return saved
@@ -373,8 +386,9 @@ def analyze_pending(limit: int = 40) -> int:
         conn.execute(
             """INSERT OR REPLACE INTO analyses
                (msg_id, summary, priority, deadline, asks, actions, risks, links,
-                engine, kind, category, sender_role, event_start, event_end)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                engine, kind, category, sender_role, event_start, event_end,
+                theses, task_title)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (row["id"], result["summary"], result["priority"],
              result.get("deadline"), json.dumps(result.get("asks", []), ensure_ascii=False),
              json.dumps(result.get("actions", []), ensure_ascii=False),
@@ -382,21 +396,34 @@ def analyze_pending(limit: int = 40) -> int:
              json.dumps(result.get("links", []), ensure_ascii=False),
              result.get("engine", "heuristic"), result.get("kind", "task"),
              result.get("category", "work"), result.get("sender_role", "unknown"),
-             result.get("event_start"), result.get("event_end")),
+             result.get("event_start"), result.get("event_end"),
+             json.dumps(result.get("theses", []), ensure_ascii=False),
+             result.get("task_title", "")),
         )
         planned_date, start_time = task_slot(result)
-        if planned_date is None and result.get("kind") == "task":
-            planned_date = next_free_day(conn, cfg)
-        for action in result.get("actions", []):
-            conn.execute(
+        steps = result.get("steps") or []
+        title = (result.get("task_title") or "").strip()
+        if not title and steps:
+            title = steps[0]
+        if result.get("kind") in ("task", "event") and title:
+            if planned_date is None:
+                planned_date = next_free_day(conn, cfg)
+            cur = conn.execute(
                 """INSERT OR IGNORE INTO tasks
                    (msg_id, text, due, priority, done, created_at,
                     category, planned_date, start_time)
                    VALUES (?,?,?,?,0,?,?,?,?)""",
-                (row["id"], action, result.get("deadline"),
+                (row["id"], title[:300], result.get("deadline"),
                  result.get("priority", "normal"), now_iso(),
                  result.get("category", "work"), planned_date, start_time),
             )
+            if cur.rowcount and steps:
+                task_id = cur.lastrowid
+                for index, step in enumerate(steps):
+                    conn.execute(
+                        """INSERT INTO task_steps (task_id, text, done, ord, created_at)
+                           VALUES (?,?,0,?,?)""",
+                        (task_id, str(step)[:300], index, now_iso()))
         conn.execute("UPDATE messages SET analyzed = 1 WHERE id = ?", (row["id"],))
         done += 1
     conn.commit()
@@ -452,6 +479,18 @@ def refresh(cfg: dict) -> dict:
 # --------------------------------------------------------------------------
 # digest
 # --------------------------------------------------------------------------
+
+def task_with_steps(conn, task_row) -> dict:
+    data = _task_dict(task_row) if "_task_dict" in globals() else dict(task_row)
+    steps = conn.execute(
+        "SELECT id, text, done, ord FROM task_steps WHERE task_id = ? ORDER BY ord, id",
+        (data["id"],)).fetchall()
+    data["steps"] = [dict(step) for step in steps]
+    data["steps_total"] = len(steps)
+    data["steps_done"] = sum(1 for step in steps if step["done"])
+    return data
+
+
 def row_to_message(row) -> dict:
     conn = db()
     analysis = conn.execute(
@@ -475,7 +514,7 @@ def row_to_message(row) -> dict:
         "attachments": [a for a in (row["attachments"] or "").split(", ") if a],
         "analyzed": bool(row["analyzed"]),
         "analysis": None,
-        "tasks": [dict(t) for t in tasks],
+        "tasks": [task_with_steps(conn, t) for t in tasks],
         "attachments": [dict(a) for a in attachment_rows],
     }
     if analysis:
@@ -488,6 +527,8 @@ def row_to_message(row) -> dict:
             "risks": json.loads(analysis["risks"] or "[]"),
             "links": json.loads(analysis["links"] or "[]"),
             "engine": analysis["engine"],
+            "theses": json.loads(analysis["theses"] or "[]"),
+            "task_title": analysis["task_title"] if "task_title" in analysis.keys() else "",
             "kind": analysis["kind"] or "task",
             "category": analysis["category"] or "work",
             "sender_role": analysis["sender_role"] or "unknown",
@@ -513,6 +554,7 @@ def digest(limit: int = 50, source: str | None = None) -> dict:
            LEFT JOIN messages m ON m.id = t.msg_id
            WHERE t.done = 0
            ORDER BY (t.due IS NULL), t.due, t.id""").fetchall()
+    open_tasks = [task_with_steps(conn, t) for t in open_tasks]
 
     counts = conn.execute(
         """SELECT COUNT(*) AS total,
@@ -525,7 +567,7 @@ def digest(limit: int = 50, source: str | None = None) -> dict:
                    "pending": counts["pending"] or 0,
                    "open_tasks": len(open_tasks)},
         "messages": messages,
-        "tasks": [dict(t) for t in open_tasks],
+        "tasks": open_tasks,
     }
 
 
@@ -558,7 +600,7 @@ def calendar(start: str, end: str) -> dict:
     days: dict[str, list] = {}
     undated: list = []
     for row in rows:
-        item = _task_dict(row)
+        item = task_with_steps(conn, row)
         if not item.get("planned_date"):
             undated.append(item)
         else:
@@ -914,10 +956,15 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError:
                     att_id = 0
                 row = db().execute(
-                    "SELECT filename, mime, path FROM attachments WHERE id = ?",
+                    "SELECT filename, mime, path, text, pii FROM attachments WHERE id = ?",
                     (att_id,)).fetchone()
                 if not row:
                     return self._text("Файл не найден", 404)
+                mode = (query.get("mode") or [""])[0]
+                if mode == "text" or (row["pii"] and mode != "raw"):
+                    content = row["text"] or "Текст не извлечён (возможно, скан)"
+                    return self._text(content, ctype="text/plain; charset=utf-8",
+                                      extra={"Content-Disposition": "inline"})
                 file_path = DATA / row["path"]
                 if not file_path.exists():
                     return self._text("Файл удалён с диска", 404)
@@ -1001,12 +1048,34 @@ class Handler(BaseHTTPRequestHandler):
                 save_config(cfg)
                 return self._json({"ok": True, "stats": stats, "digest": digest()})
 
+            if path == "/api/steps/toggle":
+                payload = self._body()
+                try:
+                    step_id = int(payload.get("id"))
+                except (TypeError, ValueError):
+                    return self._json({"error": "Не указан этап"}, 400)
+                done = 1 if payload.get("done") else 0
+                conn = db()
+                row = conn.execute(
+                    "SELECT task_id FROM task_steps WHERE id = ?", (step_id,)).fetchone()
+                if not row:
+                    return self._json({"error": "Этап не найден"}, 404)
+                conn.execute("UPDATE task_steps SET done = ? WHERE id = ?", (done, step_id))
+                remaining = conn.execute(
+                    "SELECT COUNT(*) FROM task_steps WHERE task_id = ? AND done = 0",
+                    (row["task_id"],)).fetchone()[0]
+                conn.execute("UPDATE tasks SET done = ? WHERE id = ?",
+                             (0 if remaining else 1, row["task_id"]))
+                conn.commit()
+                return self._json({"ok": True, "task_done": not remaining,
+                                   "digest": digest()})
             if path == "/api/tasks/toggle":
                 payload = self._body()
                 task_id = int(payload["id"])
                 done = 1 if payload.get("done") else 0
                 conn = db()
                 conn.execute("UPDATE tasks SET done = ? WHERE id = ?", (done, task_id))
+                conn.execute("UPDATE task_steps SET done = ? WHERE task_id = ?", (done, task_id))
                 conn.commit()
                 return self._json({"ok": True, "tasks": task_stats()})
 

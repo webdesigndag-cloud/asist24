@@ -497,3 +497,46 @@ textarea {
   white-space: nowrap;
 }
 .attach-size { color: var(--muted); font-size: 11px; }
+
+/* ---------------------------------------------------------- тезисы */
+.theses {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  color: #c9d6ee;
+  font-size: 13.5px;
+}
+.theses li { margin-bottom: 3px; }
+
+/* ---------------------------------------------------------- задачи с этапами */
+.task-block { margin-bottom: 8px; }
+.task-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--card-2);
+  border-radius: 11px;
+  font-size: 13.5px;
+}
+.task-title { flex: 1; font-weight: 600; line-height: 1.3; }
+.steps-progress {
+  font-size: 11px;
+  font-weight: 700;
+  color: #8db4ff;
+  background: rgba(79, 140, 255, .14);
+  border: 1px solid rgba(79, 140, 255, .3);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+.steps { margin: 6px 0 0 10px; padding-left: 10px; border-left: 2px solid var(--line); }
+.step { background: transparent; padding: 5px 0; margin: 0; font-size: 13px; }
+.step.done span { text-decoration: line-through; color: var(--muted); }
+
+/* ---------------------------------------------------------- вложения с ПДн */
+.attach-wrap { display: inline-flex; align-items: center; gap: 4px; }
+.attach-raw {
+  font-size: 10.5px;
+  color: var(--muted);
+  text-decoration: underline dotted;
+  padding: 2px 4px;
+}

@@ -12,6 +12,8 @@ import csv
 import io
 import zipfile
 
+import anonymize
+
 MAX_CHARS = 6000          # на один файл
 MAX_PAGES = 25            # для PDF
 MAX_ROWS = 300            # для таблиц
@@ -147,7 +149,12 @@ def extract_text(filename: str, data: bytes) -> dict:
         else:
             note = "формат не поддерживается"
     except Exception as exc:  # noqa: BLE001
-        return {"text": "", "note": f"ошибка: {exc}", "chars": 0}
+        return {"text": "", "note": f"ошибка: {exc}", "chars": 0, "pii": False}
 
     text = text[:MAX_CHARS]
-    return {"text": text, "note": note, "chars": len(text)}
+    masked, counters = anonymize.mask_text(text)
+    if counters:
+        summary = ", ".join(f"{key}: {value}" for key, value in counters.items())
+        note = (note + f"; обезличено ({summary})").strip("; ")
+    return {"text": masked, "note": note, "chars": len(masked),
+            "pii": bool(counters)}

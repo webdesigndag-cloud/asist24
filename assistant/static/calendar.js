@@ -76,8 +76,10 @@ function taskChip(task) {
   const prio = PRIORITY[task.priority] || PRIORITY.normal;
   const time = task.start_time ? `${esc(task.start_time)} ` : '';
   const shifted = task.shifted ? ' <span class="mini-tag">перенесено</span>' : '';
+  const steps = task.steps_total
+    ? ` <span class="mini-tag">${task.steps_done}/${task.steps_total}</span>` : '';
   return `<div class="cal-task p-${prio.cls}" data-task-open="${task.id}">
-    <span class="cal-time">${time}</span><span class="cal-text">${esc(task.text)}</span>${shifted}
+    <span class="cal-time">${time}</span><span class="cal-text">${esc(task.text)}</span>${steps}${shifted}
   </div>`;
 }
 

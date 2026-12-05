@@ -291,9 +291,14 @@ def heuristic(text: str, subject: str = "", sender: str = "", chat: bool = False
         day = deadline or today
         event_start = f"{day.isoformat()}T{event_time or '10:00'}"
 
+    theses = [s for s in meaningful[:4]] or ([summary] if summary else [])
+    steps_heuristic = uniq_asks[:4]
     return {
         "kind": kind,
         "summary": summary,
+        "theses": theses,
+        "task_title": steps_heuristic[0] if steps_heuristic else "",
+        "steps": steps_heuristic,
         "asks": uniq_asks[:7],
         "actions": uniq_asks[:7],
         "risks": risks,
@@ -318,14 +323,15 @@ PROMPT = """Ты — продвинутый персональный ассис�
 {
   "kind": "spam" | "fyi" | "task" | "event",
   "summary": "суть в одном предложении, по-русски",
+  "theses": ["тезис 1", "тезис 2", "тезис 3"],
   "sender_role": "vip" | "colleague" | "client" | "bot" | "unknown",
   "category": "work" | "personal" | "finance" | "health" | "other",
   "priority": "high" | "medium" | "low" | "normal",
   "deadline": "YYYY-MM-DD" | null,
   "event_start": "YYYY-MM-DDTHH:MM" | null,
   "event_end": "YYYY-MM-DDTHH:MM" | null,
-  "asks": ["что просят, кратко"],
-  "actions": ["конкретный шаг, с глагола в инфинитиве: «Отправить отчёт»"],
+  "task_title": "короткое название задачи (глагол + объект) или null",
+  "steps": ["этап 1", "этап 2", "этап 3"],
   "risks": ["последствия, если не сделать"]
 }
 
@@ -349,8 +355,13 @@ PROMPT = """Ты — продвинутый персональный ассис�
   «на всякий случай»: если срок в пределах недели — medium;
 - medium: плановые задачи со сроком на этой или следующей неделе;
 - low: неспешные просьбы, информационные письма, документы для ознакомления;
-- actions: не больше 4 самых важных шагов; не включай очевидное
-  («открыть файл», «прочитать письмо»);
+- theses: 3–6 коротких тезисов — о чём письмо по существу: кто, что,
+  какие документы/цифры/требования, что изменилось. Тезисы информативнее
+  summary: summary — одна фраза, theses — разбор по пунктам;
+- task_title + steps: это ОДНА задача с этапами, а не набор отдельных задач.
+  task_title — общее действие по письму («Внедрить требования ФОМС по
+  подключению к ФПУМП»), steps — 2–5 конкретных этапов внутри неё;
+  не включай очевидное («открыть файл», «прочитать письмо»);
 - если во вложении есть требования, сроки, поручения или таблицы с данными —
   учитывай их при создании задач; при ссылке на файл указывай его имя;
 - названия задач: глагол + объект, до 60 символов, без «нужно» и «прошу»;
@@ -621,14 +632,21 @@ def _normalize(parsed: dict, subject: str, body: str, engine: str,
     if kind in ("spam", "fyi"):
         priority = "low"
 
-    actions = _as_list(parsed.get("actions")) or _as_list(parsed.get("asks"))
+    theses = _as_list(parsed.get("theses"), limit=6)
+    steps = _as_list(parsed.get("steps")) or _as_list(parsed.get("actions")) \
+        or _as_list(parsed.get("asks"))
     if kind in ("spam", "fyi"):
-        actions = []
+        steps = []
+    task_title = str(parsed.get("task_title") or "").strip()[:120]
+    actions = steps
 
     return {
         "kind": kind,
         "summary": str(parsed.get("summary") or "").strip()[:400] or subject,
         "asks": _as_list(parsed.get("asks")),
+        "theses": theses,
+        "task_title": task_title,
+        "steps": steps,
         "actions": actions,
         "risks": _as_list(parsed.get("risks"), limit=3),
         "deadline": deadline_value,

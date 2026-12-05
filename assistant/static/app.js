@@ -147,17 +147,34 @@ function setBusy(busy) {
 }
 
 /* ---------------------------------------------------------------- summary */
+function taskBlock(task) {
+  const prio = PRIORITY[task.priority] || PRIORITY.normal;
+  const total = task.steps_total || 0;
+  const doneCount = task.steps_done || 0;
+  const progress = total ? `<span class="steps-progress">${doneCount}/${total}</span>` : '';
+  const steps = (task.steps || []).map((step) => `
+      <label class="action step ${step.done ? 'done' : ''}">
+        <input type="checkbox" data-step="${step.id}" ${step.done ? 'checked' : ''}>
+        <span>${esc(step.text)}</span>
+      </label>`).join('');
+  const head = total
+    ? `<div class="task-line">
+         <span class="task-title">${esc(task.text)}</span>
+         ${progress}
+         <span class="badge ${prio.cls}">${prio.label}</span>
+       </div>`
+    : `<label class="action ${task.done ? 'done' : ''}">
+         <input type="checkbox" data-task="${task.id}" ${task.done ? 'checked' : ''}>
+         <span>${esc(task.text)}</span>
+       </label>`;
+  return `<div class="task-block">${head}${steps ? `<div class="steps">${steps}</div>` : ''}</div>`;
+}
+
 function messageCard(msg) {
   const a = msg.analysis || {};
   const p = PRIORITY[a.priority] || PRIORITY.normal;
   const due = a.deadline ? `<span class="badge due">до ${fmtDay(a.deadline)}</span>` : '';
-  const tasksHtml = (msg.tasks || []).length
-    ? msg.tasks.map((t) => `
-        <label class="action ${t.done ? 'done' : ''}">
-          <input type="checkbox" data-task="${t.id}" ${t.done ? 'checked' : ''}>
-          <span>${esc(t.text)}</span>
-        </label>`).join('')
-    : '';
+  const tasksHtml = (msg.tasks || []).map(taskBlock).join('');
 
   const risks = (a.risks || []).length
     ? `<div class="risks">${a.risks.map(esc).join('<br>')}</div>` : '';
@@ -169,14 +186,22 @@ function messageCard(msg) {
 
   const token = getToken();
   const atts = (msg.attachments || []).length
-    ? `<div class="attach-list">${msg.attachments.map((file) => `
-        <a class="attach" target="_blank" rel="noopener"
-           title="${esc(file.note || file.filename)}"
-           href="/api/attachment?id=${file.id}${token ? '&token=' + encodeURIComponent(token) : ''}">
-          <span class="attach-icon">${attachIcon(file.filename)}</span>
-          <span class="attach-name">${esc(file.filename)}</span>
-          <span class="attach-size">${formatSize(file.size)}</span>
-        </a>`).join('')}</div>` : '';
+    ? `<div class="attach-list">${msg.attachments.map((file) => {
+        const suffix = token ? '&token=' + encodeURIComponent(token) : '';
+        const href = `/api/attachment?id=${file.id}${suffix}${file.pii ? '&mode=text' : ''}`;
+        const raw = file.pii
+          ? `<a class="attach-raw" target="_blank" rel="noopener"
+                href="/api/attachment?id=${file.id}${suffix}&mode=raw">оригинал</a>`
+          : '';
+        return `<span class="attach-wrap">
+          <a class="attach" target="_blank" rel="noopener"
+             title="${esc(file.note || file.filename)}" href="${href}">
+            <span class="attach-icon">${file.pii ? '🔒' : attachIcon(file.filename)}</span>
+            <span class="attach-name">${esc(file.filename)}</span>
+            <span class="attach-size">${formatSize(file.size)}</span>
+          </a>${raw}
+        </span>`;
+      }).join('')}</div>` : '';
 
   return `
   <article class="card p-${p.cls}" data-id="${msg.id}">
@@ -190,7 +215,9 @@ function messageCard(msg) {
         ${due}
         <span>${fmtDate(msg.ts)}</span>
       </div>
-      ${a.summary ? `<p class="summary">${esc(a.summary)}</p>` : ''}
+      ${(a.theses && a.theses.length)
+        ? `<ul class="theses">${a.theses.map((item) => `<li>${esc(item)}</li>`).join('')}</ul>`
+        : (a.summary ? `<p class="summary">${esc(a.summary)}</p>` : '')}
     </div>
     ${risks}
     <div class="actions">
@@ -248,12 +275,9 @@ function renderTasks() {
         const due = t.due ? ` · до ${fmtDay(t.due)}` : '';
         return `
         <div class="task-row">
-          <label class="action" style="background:transparent;padding:0;margin:0">
-            <input type="checkbox" data-task="${t.id}">
-          </label>
-          <div class="txt">
-            <div>${esc(t.text)}</div>
-            <div class="src">${esc(t.subject || t.sender || '')}${due} · <span class="badge ${p.cls}">${p.label}</span></div>
+          <div class="txt" style="flex:1">
+            ${taskBlock(t)}
+            <div class="src">${esc(t.subject || t.sender || '')}${due}</div>
           </div>
         </div>`;
       }).join('')
@@ -489,6 +513,22 @@ function bindCommon() {
       head.closest('.card').classList.toggle('open');
     });
   });
+  document.querySelectorAll('[data-step]').forEach((box) => {
+    box.addEventListener('change', async (event) => {
+      event.stopPropagation();
+      const done = box.checked;
+      try {
+        const data = await api('/api/steps/toggle', {
+          method: 'POST',
+          body: JSON.stringify({ id: Number(box.dataset.step), done }),
+        });
+        if (data.digest) { STATE.digest = data.digest; persist(); }
+        render();
+        toast(done ? 'Этап выполнен' : 'Этап возвращён');
+      } catch (err) { toast(err.message, true); box.checked = !done; }
+    });
+  });
+
   document.querySelectorAll('[data-task]').forEach((box) => {
     box.addEventListener('change', async (event) => {
       event.stopPropagation();
