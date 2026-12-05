@@ -411,7 +411,7 @@ def imap_connect(host: str, port: int, login: str, password: str,
     try:
         imap.login(login, password)
     except imaplib.IMAP4.error as exc:
-        raise SystemExit(
+        raise RuntimeError(
             "Не удалось войти (%s).\n"
             "Проверьте:\n"
             "  1) включён ли доступ по IMAP: mail.yandex.ru -> Настройки -> "
