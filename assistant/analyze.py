@@ -605,9 +605,17 @@ def _normalize(parsed: dict, subject: str, body: str, engine: str) -> dict:
     priority = str(parsed.get("priority") or "normal").lower()
     if priority not in ("high", "medium", "low", "normal"):
         priority = "normal"
-    if priority == "high" and not any(m in (body or "").lower()
-                                     for m in URGENT_BODY_MARKERS):
-        priority = "medium"  # без явной срочности в тексте high не ставим
+    deadline_value = _deadline_value(parsed.get("deadline"), body)
+    if priority == "high":
+        urgent_words = any(m in (body or "").lower() for m in URGENT_BODY_MARKERS)
+        near_deadline = False
+        if deadline_value:
+            try:
+                near_deadline = (date.fromisoformat(deadline_value) - date.today()).days <= 1
+            except ValueError:
+                near_deadline = False
+        if not urgent_words and not near_deadline:
+            priority = "medium"  # high только при явной срочности или сроке ≤ 1 дня
     if kind in ("spam", "fyi"):
         priority = "low"
 
@@ -621,7 +629,7 @@ def _normalize(parsed: dict, subject: str, body: str, engine: str) -> dict:
         "asks": _as_list(parsed.get("asks")),
         "actions": actions,
         "risks": _as_list(parsed.get("risks"), limit=3),
-        "deadline": _deadline_value(parsed.get("deadline"), body),
+        "deadline": deadline_value,
         "priority": priority,
         "category": category,
         "sender_role": sender_role,
