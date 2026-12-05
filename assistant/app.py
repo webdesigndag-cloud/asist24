@@ -29,6 +29,7 @@ import traceback
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import urllib.request
 from urllib.parse import parse_qs, unquote, urlparse
 
 BASE = Path(__file__).resolve().parent
@@ -53,6 +54,14 @@ DEFAULT_CONFIG = {
     "limit": 20,
     "digest_time": "09:00",
     "last_digest_date": "",
+    # телеграм
+    "telegram_token": "",
+    "telegram_enabled": False,
+    "telegram_offset": 0,
+    # календарь
+    "auto_plan": True,
+    "max_per_day": 4,
+    "day_start": "09:00",
 }
 
 _lock = threading.RLock()
@@ -153,7 +162,44 @@ def init_db() -> None:
         );
         """
     )
+
+    # мягкие миграции: добавляем колонки, если их ещё нет
+    added = ensure_columns(conn, "analyses", {
+        "kind": "TEXT DEFAULT 'task'",
+        "category": "TEXT DEFAULT 'work'",
+        "sender_role": "TEXT DEFAULT 'unknown'",
+        "event_start": "TEXT",
+        "event_end": "TEXT",
+    })
+    ensure_columns(conn, "tasks", {
+        "category": "TEXT DEFAULT 'work'",
+        "planned_date": "TEXT",
+        "start_time": "TEXT",
+        "duration_min": "INTEGER DEFAULT 60",
+        "shifted": "INTEGER DEFAULT 0",
+        "shift_reason": "TEXT",
+        "manual": "INTEGER DEFAULT 0",
+    })
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_tasks_date ON tasks(planned_date, done)")
+    # старые задачи получают дату из дедлайна
+    conn.execute(
+        """UPDATE tasks SET planned_date = substr(due, 1, 10)
+           WHERE planned_date IS NULL AND due IS NOT NULL AND due <> ''""")
+    # после появления классификации пересобираем старые анализы
+    if "kind" in added:
+        conn.execute("UPDATE messages SET analyzed = 0")
     conn.commit()
+
+
+def ensure_columns(conn: sqlite3.Connection, table: str, columns: dict) -> list:
+    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    added = []
+    for name, ddl in columns.items():
+        if name not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+            added.append(name)
+    return added
 
 
 def now_iso() -> str:
@@ -220,29 +266,36 @@ def analyze_pending(limit: int = 40) -> int:
     done = 0
     for row in rows:
         try:
-            result = analyze_message(row["subject"], row["sender"], row["body"],
-                                     chat=(row["source"] == "whatsapp"))
+            result = analyze_message(
+                row["subject"], row["sender"], row["body"],
+                chat=(row["source"] == "whatsapp"), source=row["source"])
         except Exception:
             traceback.print_exc()
             continue
         conn.execute(
             """INSERT OR REPLACE INTO analyses
-               (msg_id, summary, priority, deadline, asks, actions, risks, links, engine)
-               VALUES (?,?,?,?,?,?,?,?,?)""",
+               (msg_id, summary, priority, deadline, asks, actions, risks, links,
+                engine, kind, category, sender_role, event_start, event_end)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (row["id"], result["summary"], result["priority"],
              result.get("deadline"), json.dumps(result.get("asks", []), ensure_ascii=False),
              json.dumps(result.get("actions", []), ensure_ascii=False),
              json.dumps(result.get("risks", []), ensure_ascii=False),
              json.dumps(result.get("links", []), ensure_ascii=False),
-             result.get("engine", "heuristic")),
+             result.get("engine", "heuristic"), result.get("kind", "task"),
+             result.get("category", "work"), result.get("sender_role", "unknown"),
+             result.get("event_start"), result.get("event_end")),
         )
+        planned_date, start_time = task_slot(result)
         for action in result.get("actions", []):
             conn.execute(
                 """INSERT OR IGNORE INTO tasks
-                   (msg_id, text, due, priority, done, created_at)
-                   VALUES (?,?,?,?,0,?)""",
+                   (msg_id, text, due, priority, done, created_at,
+                    category, planned_date, start_time)
+                   VALUES (?,?,?,?,0,?,?,?,?)""",
                 (row["id"], action, result.get("deadline"),
-                 result.get("priority", "normal"), now_iso()),
+                 result.get("priority", "normal"), now_iso(),
+                 result.get("category", "work"), planned_date, start_time),
             )
         conn.execute("UPDATE messages SET analyzed = 1 WHERE id = ?", (row["id"],))
         done += 1
@@ -250,10 +303,32 @@ def analyze_pending(limit: int = 40) -> int:
     return done
 
 
+def task_slot(result: dict) -> tuple[str | None, str | None]:
+    """Куда поставить задачу в календаре: дата и время."""
+    event_start = result.get("event_start")
+    if event_start:
+        try:
+            moment = datetime.fromisoformat(event_start)
+            return moment.date().isoformat(), moment.strftime("%H:%M")
+        except ValueError:
+            pass
+    deadline = result.get("deadline")
+    if deadline:
+        return str(deadline)[:10], None
+    if result.get("kind") in ("spam", "fyi"):
+        return None, None
+    return None, None
+
+
 def refresh(cfg: dict) -> dict:
     with _lock:
         stats = collect_mail(cfg)
         stats["analyzed"] = analyze_pending()
+        if cfg.get("auto_plan", True):
+            try:
+                stats["auto_plan"] = auto_plan(cfg)
+            except Exception:
+                traceback.print_exc()
         stats["at"] = now_iso()
         return stats
 
@@ -266,7 +341,7 @@ def row_to_message(row) -> dict:
     analysis = conn.execute(
         "SELECT * FROM analyses WHERE msg_id = ?", (row["id"],)).fetchone()
     tasks = conn.execute(
-        "SELECT id, text, due, priority, done FROM tasks WHERE msg_id = ? ORDER BY id",
+        "SELECT * FROM tasks WHERE msg_id = ? ORDER BY id",
         (row["id"],)).fetchall()
     data = {
         "id": row["id"],
@@ -292,6 +367,11 @@ def row_to_message(row) -> dict:
             "risks": json.loads(analysis["risks"] or "[]"),
             "links": json.loads(analysis["links"] or "[]"),
             "engine": analysis["engine"],
+            "kind": analysis["kind"] or "task",
+            "category": analysis["category"] or "work",
+            "sender_role": analysis["sender_role"] or "unknown",
+            "event_start": analysis["event_start"],
+            "event_end": analysis["event_end"],
         }
     return data
 
@@ -333,6 +413,221 @@ def task_stats() -> dict:
     row = conn.execute(
         "SELECT COUNT(*) total, SUM(done) done FROM tasks").fetchone()
     return {"total": row["total"] or 0, "done": row["done"] or 0}
+
+
+# --------------------------------------------------------------------------
+# календарь, задачи, автопланирование
+# --------------------------------------------------------------------------
+def _task_dict(row) -> dict:
+    data = dict(row)
+    data["done"] = bool(data.get("done"))
+    data["shifted"] = bool(data.get("shifted"))
+    return data
+
+
+def calendar(start: str, end: str) -> dict:
+    conn = db()
+    rows = conn.execute(
+        """SELECT t.*, m.subject, m.sender, m.source FROM tasks t
+           LEFT JOIN messages m ON m.id = t.msg_id
+           WHERE t.done = 0
+             AND (t.planned_date IS NULL OR (t.planned_date >= ? AND t.planned_date <= ?))
+           ORDER BY t.planned_date, t.start_time, t.id""",
+        (start, end)).fetchall()
+    days: dict[str, list] = {}
+    undated: list = []
+    for row in rows:
+        item = _task_dict(row)
+        if not item.get("planned_date"):
+            undated.append(item)
+        else:
+            days.setdefault(item["planned_date"], []).append(item)
+    return {
+        "start": start,
+        "end": end,
+        "days": [{"date": day, "tasks": days[day]} for day in sorted(days)],
+        "undated": undated,
+    }
+
+
+def add_task(payload: dict) -> dict:
+    text = str(payload.get("text") or "").strip()
+    if not text:
+        raise ValueError("Пустая задача")
+    conn = db()
+    conn.execute(
+        """INSERT INTO tasks (msg_id, text, due, priority, done, created_at,
+                              category, planned_date, start_time, duration_min, manual)
+           VALUES (NULL, ?, ?, ?, 0, ?, ?, ?, ?, ?, 1)""",
+        (text[:300], payload.get("date") or None,
+         payload.get("priority") or "normal", now_iso(),
+         payload.get("category") or "work", payload.get("date") or None,
+         payload.get("time") or None, int(payload.get("duration") or 60)))
+    conn.commit()
+    return {"ok": True}
+
+
+def update_task(payload: dict) -> dict:
+    task_id = payload.get("id")
+    if not task_id:
+        raise ValueError("Не указан id задачи")
+    fields = []
+    values: list = []
+    mapping = {
+        "text": ("text", str),
+        "date": ("planned_date", str),
+        "time": ("start_time", str),
+        "priority": ("priority", str),
+        "category": ("category", str),
+        "duration": ("duration_min", int),
+        "done": ("done", int),
+    }
+    for key, (column, cast) in mapping.items():
+        if key in payload:
+            value = payload[key]
+            if value in (None, ""):
+                value = None
+            else:
+                value = cast(value)
+            fields.append(f"{column} = ?")
+            values.append(value)
+    if payload.get("done") and not payload.get("date"):
+        fields.append("done_at = ?")
+        values.append(now_iso())
+    if not fields:
+        raise ValueError("Нечего обновлять")
+    values.append(int(task_id))
+    conn = db()
+    conn.execute(f"UPDATE tasks SET {', '.join(fields)} WHERE id = ?", values)
+    conn.commit()
+    return {"ok": True}
+
+
+def delete_task(payload: dict) -> dict:
+    conn = db()
+    conn.execute("DELETE FROM tasks WHERE id = ?", (int(payload.get("id") or 0),))
+    conn.commit()
+    return {"ok": True}
+
+
+def auto_plan(cfg: dict | None = None) -> dict:
+    """Сдвигает низкоприоритетные задачи, если в день перегруз из-за срочных."""
+    cfg = cfg or load_config()
+    max_per_day = max(1, int(cfg.get("max_per_day") or 4))
+    conn = db()
+    today = date.today().isoformat()
+    horizon = (date.today() + timedelta(days=60)).isoformat()
+    rows = conn.execute(
+        """SELECT id, text, planned_date, priority, due, manual FROM tasks
+           WHERE done = 0 AND planned_date IS NOT NULL
+             AND planned_date >= ? AND planned_date <= ?
+           ORDER BY planned_date, id""", (today, horizon)).fetchall()
+
+    by_day: dict[str, list] = {}
+    for row in rows:
+        by_day.setdefault(row["planned_date"], []).append(dict(row))
+
+    moved: list[dict] = []
+    for day in sorted(by_day):
+        items = by_day[day]
+        if len(items) <= max_per_day:
+            continue
+        if not any(item["priority"] == "high" for item in items):
+            continue
+        movable = [item for item in items
+                   if item["priority"] in ("low", "normal")
+                   and (item.get("manual") or not item["due"] or item["due"] > day)]
+        movable.sort(key=lambda item: (item["priority"] != "low", item["id"]))
+        target_day = date.fromisoformat(day)
+        for item in movable[:len(items) - max_per_day]:
+            target_day += timedelta(days=1)
+            while len(by_day.get(target_day.isoformat(), [])) >= max_per_day:
+                target_day += timedelta(days=1)
+            conn.execute(
+                """UPDATE tasks SET planned_date = ?, shifted = 1, shift_reason = ?,
+                          due = CASE WHEN manual = 1 THEN ? ELSE due END
+                   WHERE id = ?""",
+                (target_day.isoformat(),
+                 f"Перенесено с {day}: день занят срочными задачами",
+                 target_day.isoformat(), item["id"]))
+            by_day.setdefault(target_day.isoformat(), []).append(
+                dict(item, planned_date=target_day.isoformat()))
+            moved.append({"id": item["id"], "text": item["text"],
+                          "from": day, "to": target_day.isoformat()})
+    conn.commit()
+    return {"moved": moved}
+
+
+# --------------------------------------------------------------------------
+# Telegram (Bot API, long polling)
+# --------------------------------------------------------------------------
+def telegram_poll(cfg: dict | None = None) -> dict:
+    cfg = cfg or load_config()
+    token = (cfg.get("telegram_token") or os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
+    if not token:
+        raise RuntimeError("Не задан токен бота Telegram")
+    offset = int(cfg.get("telegram_offset") or 0)
+    url = (f"https://api.telegram.org/bot{token}/getUpdates"
+           f"?timeout=0&limit=50&offset={offset}")
+    with urllib.request.urlopen(url, timeout=30) as response:
+        data = json.loads(response.read().decode("utf-8"))
+    if not data.get("ok"):
+        raise RuntimeError(data.get("description") or "Telegram API error")
+
+    conn = db()
+    added = 0
+    for update in data.get("result", []):
+        offset = max(offset, int(update.get("update_id", 0)) + 1)
+        message = update.get("message") or update.get("channel_post") or {}
+        text = (message.get("text") or message.get("caption") or "").strip()
+        if not text:
+            continue
+        chat = message.get("chat") or {}
+        author = message.get("from") or {}
+        chat_id = chat.get("id")
+        message_id = message.get("message_id")
+        if chat_id is None or message_id is None:
+            continue
+        title = chat.get("title") or chat.get("username") or chat.get("first_name") or "Telegram"
+        sender = ("@" + author["username"]) if author.get("username") else (
+            " ".join(filter(None, [author.get("first_name"), author.get("last_name")]))
+            or "Telegram")
+        ts = datetime.fromtimestamp(int(message.get("date") or time.time())).isoformat(timespec="seconds")
+        ext_id = f"tg:{chat_id}:{message_id}"
+        cur = conn.execute(
+            """INSERT OR IGNORE INTO messages
+               (source, ext_id, ts, sender, sender_name, subject, body, folder,
+                attachments, analyzed, created_at)
+               VALUES ('telegram', ?, ?, ?, ?, ?, ?, 'telegram', '', 0, ?)""",
+            (ext_id, ts, sender, sender, f"Telegram: {title}", text, now_iso()))
+        added += cur.rowcount
+    conn.commit()
+
+    cfg["telegram_offset"] = offset
+    save_config(cfg)
+    analyzed = analyze_pending() if added else 0
+    return {"added": added, "analyzed": analyzed, "offset": offset}
+
+
+def add_message(payload: dict) -> dict:
+    """Ручная вставка сообщения (скопированный текст из любого мессенджера)."""
+    body = str(payload.get("body") or "").strip()
+    if not body:
+        raise ValueError("Пустой текст сообщения")
+    source = str(payload.get("source") or "manual").strip().lower()
+    sender = str(payload.get("sender") or "вручную").strip()
+    subject = str(payload.get("subject") or "Вставленное сообщение").strip()
+    conn = db()
+    ext_id = f"manual:{now_iso()}:{abs(hash(body)) % 10 ** 8}"
+    conn.execute(
+        """INSERT OR IGNORE INTO messages
+           (source, ext_id, ts, sender, sender_name, subject, body, folder,
+            attachments, analyzed, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'manual', '', 0, ?)""",
+        (source, ext_id, now_iso(), sender, sender, subject, body, now_iso()))
+    conn.commit()
+    analyzed = analyze_pending(limit=5)
+    return {"ok": True, "analyzed": analyzed}
 
 
 def export_markdown(limit: int = 50) -> str:
@@ -485,6 +780,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(safe)
             if path == "/api/digest":
                 return self._json(digest())
+            if path == "/api/calendar":
+                query = parse_qs(urlparse(self.path).query)
+                today = date.today()
+                start = (query.get("start") or [today.isoformat()])[0]
+                end = (query.get("end") or [(today + timedelta(days=45)).isoformat()])[0]
+                return self._json(calendar(start, end))
             if path == "/api/export.md":
                 md = export_markdown()
                 name = f"digest-{datetime.now().strftime('%Y%m%d-%H%M')}.md"
@@ -518,13 +819,19 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/settings":
                 payload = self._body()
                 cfg = load_config()
-                for key in ("login", "password", "sender", "folders", "digest_time"):
+                for key in ("login", "password", "sender", "folders", "digest_time",
+                            "telegram_token", "day_start"):
                     if key in payload and payload[key] is not None:
                         cfg[key] = str(payload[key]).strip()
-                if "limit" in payload:
-                    cfg["limit"] = max(1, min(500, int(payload["limit"])))
+                for flag in ("telegram_enabled", "auto_plan"):
+                    if flag in payload:
+                        cfg[flag] = bool(payload[flag])
+                for number in ("limit", "max_per_day"):
+                    if number in payload and payload[number] not in (None, ""):
+                        cfg[number] = max(1, min(500, int(payload[number])))
                 save_config(cfg)
-                return self._json({"ok": True, "has_credentials": bool(cfg["login"] and cfg["password"])})
+                return self._json({"ok": True,
+                                   "has_credentials": bool(cfg["login"] and cfg["password"])})
 
             if path == "/api/refresh":
                 cfg = load_config()
@@ -549,18 +856,44 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, "tasks": task_stats()})
 
             if path == "/api/tasks/add":
-                payload = self._body()
-                text = str(payload.get("text") or "").strip()
-                if not text:
-                    return self._json({"error": "Пустая задача"}, 400)
-                conn = db()
-                conn.execute(
-                    "INSERT OR IGNORE INTO tasks (msg_id, text, due, priority, done, created_at) "
-                    "VALUES (NULL, ?, ?, ?, 0, ?)",
-                    (text[:300], payload.get("due") or None,
-                     payload.get("priority") or "normal", now_iso()))
-                conn.commit()
-                return self._json({"ok": True, "digest": digest()})
+                try:
+                    result = add_task(self._body())
+                except ValueError as exc:
+                    return self._json({"error": str(exc)}, 400)
+                return self._json({**result, "digest": digest()})
+
+            if path == "/api/tasks/update":
+                try:
+                    result = update_task(self._body())
+                except ValueError as exc:
+                    return self._json({"error": str(exc)}, 400)
+                return self._json({**result, "digest": digest()})
+
+            if path == "/api/tasks/delete":
+                result = delete_task(self._body())
+                return self._json({**result, "digest": digest()})
+
+            if path == "/api/tasks/auto-plan":
+                cfg = load_config()
+                result = auto_plan(cfg)
+                return self._json({**result, "digest": digest()})
+
+            if path == "/api/telegram/poll":
+                try:
+                    stats = telegram_poll(load_config())
+                except RuntimeError as exc:
+                    return self._json({"error": str(exc)}, 400)
+                except Exception as exc:
+                    traceback.print_exc()
+                    return self._json({"error": f"Telegram: {exc}"}, 502)
+                return self._json({"ok": True, "stats": stats, "digest": digest()})
+
+            if path == "/api/messages/add":
+                try:
+                    result = add_message(self._body())
+                except ValueError as exc:
+                    return self._json({"error": str(exc)}, 400)
+                return self._json({**result, "digest": digest()})
 
             if path == "/api/demo":
                 added = seed_demo()
@@ -602,6 +935,12 @@ def scheduler_loop(stop: threading.Event):
     while not stop.is_set():
         try:
             cfg = load_config()
+            # Telegram: опрос бота
+            if cfg.get("telegram_enabled") and cfg.get("telegram_token"):
+                try:
+                    telegram_poll(cfg)
+                except Exception as exc:
+                    print(f"[telegram] {exc}")
             target = str(cfg.get("digest_time") or "09:00")
             now = datetime.now()
             today = now.date().isoformat()

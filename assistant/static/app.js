@@ -177,6 +177,8 @@ function messageCard(msg) {
       <div class="meta">
         <span><span class="source-dot"></span> ${esc(msg.sender_name || msg.sender)}</span>
         <span class="badge ${p.cls}">${p.label}</span>
+        ${a.kind && KIND_LABEL[a.kind] ? `<span class="badge kind">${KIND_LABEL[a.kind]}</span>` : ''}
+        ${a.category && CATEGORY_LABEL[a.category] ? `<span class="badge cat">${CATEGORY_LABEL[a.category]}</span>` : ''}
         ${due}
         <span>${fmtDate(msg.ts)}</span>
       </div>
@@ -297,6 +299,31 @@ function renderSettings() {
       <input id="cfg-time" type="time" value="${esc(cfg.digest_time || '09:00')}">
     </div>
     <button class="btn primary" id="save-cfg">Сохранить и проверить почту</button>
+
+    <div class="section-title">Календарь и автоплан</div>
+    <div class="field">
+      <label>Максимум задач в день</label>
+      <input id="cfg-maxday" type="number" min="1" max="20" value="${esc(cfg.max_per_day || 4)}">
+      <div class="hint">Если в день больше задач и среди них есть срочная — низкоприоритетные переносятся на свободный день.</div>
+    </div>
+    <div class="field">
+      <label>Начало рабочего дня</label>
+      <input id="cfg-daystart" type="time" value="${esc(cfg.day_start || '09:00')}">
+    </div>
+    <label class="check"><input type="checkbox" id="cfg-autoplan" ${cfg.auto_plan ? 'checked' : ''}> Автоплан при каждой проверке почты</label>
+
+    <div class="section-title">Telegram</div>
+    <div class="field">
+      <label>Токен бота</label>
+      <input id="cfg-tg-token" type="password" value="${esc(cfg.telegram_token || '')}" placeholder="123456:ABC-DEF...">
+      <div class="hint">Создайте бота у @BotFather, добавьте его в нужные чаты. Сообщения будут попадать в сводку.</div>
+    </div>
+    <label class="check"><input type="checkbox" id="cfg-tg-on" ${cfg.telegram_enabled ? 'checked' : ''}> Забирать сообщения из Telegram</label>
+    <div style="height:10px"></div>
+    <button class="btn" id="tg-check">Проверить Telegram сейчас</button>
+
+    <div class="section-title">Вставить сообщение вручную</div>
+    <button class="btn" id="paste-btn">Скопированный текст → задача</button>
     <div style="height:10px"></div>
     <button class="btn" id="demo-btn">Загрузить демо-письма</button>
     <div style="height:10px"></div>
@@ -326,6 +353,11 @@ function renderSettings() {
       folders: $('#cfg-folders').value.trim(),
       limit: parseInt($('#cfg-limit').value, 10) || 20,
       digest_time: $('#cfg-time').value || '09:00',
+      max_per_day: parseInt($('#cfg-maxday').value, 10) || 4,
+      day_start: $('#cfg-daystart').value || '09:00',
+      auto_plan: $('#cfg-autoplan').checked,
+      telegram_token: $('#cfg-tg-token').value.trim(),
+      telegram_enabled: $('#cfg-tg-on').checked,
     };
     const pwd = $('#cfg-password').value.trim();
     if (pwd) payload.password = pwd;
@@ -341,6 +373,18 @@ function renderSettings() {
       await doRefresh(true);
     } catch (err) { toast(err.message, true); }
   });
+
+  $('#tg-check').addEventListener('click', async () => {
+    try {
+      const data = await api('/api/telegram/poll', { method: 'POST', body: '{}' });
+      STATE.digest = data.digest;
+      persist();
+      toast(`Telegram: новых сообщений ${data.stats.added}`);
+      render();
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $('#paste-btn').addEventListener('click', () => openPasteModal());
 
   $('#demo-btn').addEventListener('click', async () => {
     try {
@@ -385,7 +429,11 @@ function restore() {
 function render() {
   if (STATE.tab === 'summary') renderSummary();
   else if (STATE.tab === 'tasks') renderTasks();
-  else renderSettings();
+  else if (STATE.tab === 'calendar') {
+    renderCalendar();
+    bindCalendar();
+    if (!CAL.data && !CAL.loading) loadCalendar(true).then(render);
+  } else renderSettings();
   bindCommon();
   updateSubtitle();
 }

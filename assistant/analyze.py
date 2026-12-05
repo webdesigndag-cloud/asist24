@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""analyze.py - разбор письма: суть, просьбы, сроки, приоритет, план действий.
+"""analyze.py — семантический разбор сообщений (Email, WhatsApp, Telegram).
+
+Роль: персональный ассистент по продуктивности. Классифицирует сообщение
+(спам / информационное / задача / событие), извлекает суть, отправителя,
+дедлайн, приоритет, категорию и формирует задачи для календаря.
 
 Два режима:
-  1) эвристика (по умолчанию, без сети и без ключей);
-  2) LLM, если доступен ключ (переменная DEEPSEEK_API_KEY или файл llm_key.txt
-     рядом с этим файлом). При любой ошибке LLM тихо откатывается к эвристике.
+  1) LLM (DeepSeek / Claude / Gemini) — если есть ключ;
+  2) эвристика — если ключа нет или провайдер вернул ошибку.
 """
 
 from __future__ import annotations
@@ -19,35 +22,66 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
-KEY_FILE = BASE_DIR / "llm_key.txt"
-LLM_URL = os.environ.get("DEEPSEEK_API_URL", "https://api.deepseek.com/chat/completions")
-LLM_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-chat")
 
 REQUEST_MARKERS = (
     "прошу", "просим", "просьба", "необходимо", "нужно", "требуется", "требуем",
     "подтвердите", "предоставьте", "пришлите", "направьте", "согласуйте",
     "оплатите", "заполните", "проверьте", "свяжитесь", "позвоните", "ответьте",
     "уточните", "исправьте", "подпишите", "загрузите", "перезвоните", "сообщите",
-    "предоставьте", "верните", "сдайте", "приложите", "укажите", "сделайте",
-    "пожалуйста", "скинь", "скиньте", "пришли", "напиши", "напишите",
-    "посмотри", "посмотрите", "проверь", "подтверди", "согласуй", "отправь",
-    "отправьте", "уточни", "позвони", "передай", "передайте", "напомни",
+    "верните", "сдайте", "приложите", "укажите", "сделайте", "пожалуйста",
+    "скинь", "скиньте", "пришли", "напиши", "напишите", "посмотри", "посмотрите",
+    "проверь", "подтверди", "согласуй", "отправь", "отправьте", "уточни",
+    "позвони", "передай", "передайте", "напомни",
     "prepare", "please", "send", "confirm", "approve", "review", "sign",
 )
 
 URGENT_MARKERS = (
     "срочно", "критично", "немедленно", "просроч", "штраф", "блокир", "авари",
-    "asap", "urgent", "critical", "penalty", "overdue",
+    "asap", "urgent", "critical", "penalty", "overdue", "сегодня",
 )
 
-INFO_MARKERS = (
-    "уведомление", "информируем", "напоминаем", "рассылка", "новость",
-    "не отвечайте", "unsubscribe", "отписаться", "реклама", "newsletter",
+SPAM_MARKERS = (
+    "отписаться", "unsubscribe", "реклама", "акция", "скидк", "распродаж",
+    "промокод", "выиграл", "выигрыш", "кредит под", "заработок", "заработке",
+    "казино", "ставки", "похудеть", "чудо-средство", "спам", "newsletter",
+    "маркетинг", "вебинар бесплатно", "регистрация на вебинар",
 )
+
+FYI_MARKERS = (
+    "уведомление", "уведомляем", "информируем", "напоминаем", "чек", "квитанц",
+    "выписк", "заказ №", "доставк", "посылка", "зачислен", "списан",
+    "подтверждение оплаты", "оплата прошла", "не отвечайте",
+)
+
+EVENT_MARKERS = (
+    "встреча", "созвон", "совещани", "конференц", "вебинар", "собеседовани",
+    "приглашаем", "календар", "zoom", "google meet", "telemost", "митинг",
+    "планёрк", "планерк", "созвонимся", "встретимся",
+)
+
+FINANCE_MARKERS = (
+    "оплат", "счёт", "счет", "счёт-фактур", "платёж", "платеж", "штраф",
+    "налог", "бюджет", "деньги", "подписк", "возврат средств", "кредит",
+    "зарплат", "аванс", "баланс",
+)
+
+HEALTH_MARKERS = (
+    "врач", "анализ", "клиник", "здоров", "лекарств", "привив", "больниц",
+    "стоматолог", "терапевт", "рецепт",
+)
+
+WORK_MARKERS = (
+    "договор", "отчёт", "отчет", "проект", "клиент", "заказчик", "совещан",
+    "задач", "смет", "акт", "презентац", "документ", "согласован", "тендер",
+    "поставк", "контракт",
+)
+
+BOT_MARKERS = ("noreply", "no-reply", "donotreply", "do-not-reply", "bot",
+               "notification", "notify", "robot", "mailer")
 
 RISK_MARKERS = (
     "иначе", "в противном случае", "не сможем", "приведёт", "приведет",
-    "риск", "претензи", "расторг", "приостанов", "не будет", "отказ",
+    "риск", "претензи", "расторг", "приостанов", "отказ", "неустойк",
 )
 
 MONTHS = {
@@ -58,22 +92,25 @@ MONTHS = {
 
 DATE_RE = re.compile(r"\b(\d{1,2})[.\-/](\d{1,2})(?:[.\-/](\d{2,4}))?\b")
 DAY_MONTH_RE = re.compile(r"\b(\d{1,2})\s+(" + "|".join(MONTHS) + r")\b", re.I)
-REL_RE = re.compile(r"\b(сегодня|завтра|послезавтра|в течение\s+(\d+)\s*(?:дн|дней|дня|рабочих))", re.I)
+REL_RE = re.compile(r"\b(сегодня|завтра|послезавтра|в течение\s+(\d+)\s*(?:дн|дней|дня|рабочих))\b", re.I)
+TIME_RE = re.compile(r"\b(?:в\s+)?([01]?\d|2[0-3])[:.]([0-5]\d)\b")
 URL_RE = re.compile(r"https?://[^\s<>\")]+", re.I)
-
-# Фразы, которые выглядят как просьба, но ею не являются.
-NEGATED_ASK_RE = re.compile(
-    r"(не нужно|не требуется|не надо|нет необходимости|не стоит|"
-    r"отвечать не нужно|информационное письмо|это информационное|"
-    r"уведомляем|напоминаем|ознакомьтесь)", re.I)
 
 GREETING_RE = re.compile(
     r"^(здравствуйте|добрый день|добрый вечер|доброе утро|привет|"
-    r"уважаемые|уважаемый|коллеги|доброго времени|с уважением|"
-    r"спасибо|благодарю)", re.I)
+    r"уважаемые|уважаемый|коллеги|доброго времени|с уважением|спасибо|благодарю)",
+    re.I)
+
+CATEGORY_LABELS = {
+    "work": "Работа", "personal": "Личное", "finance": "Финансы",
+    "health": "Здоровье", "other": "Прочее",
+}
+KIND_LABELS = {
+    "spam": "Спам", "fyi": "Информационное", "task": "Задача", "event": "Встреча",
+}
 
 
-
+# ---------------------------------------------------------------- утилиты
 def _sentences(text: str) -> list[str]:
     text = re.sub(r"\r", "", text or "")
     chunks = re.split(r"(?<=[.!?…])\s+|\n+", text)
@@ -87,6 +124,8 @@ def _sentences(text: str) -> list[str]:
 
 def _fix_year(day: int, month: int, year: int | None, today: date) -> date | None:
     for candidate_year in ([year] if year else [today.year, today.year + 1]):
+        if candidate_year is None:
+            continue
         if candidate_year < 100:
             candidate_year += 2000
         try:
@@ -100,35 +139,40 @@ def _fix_year(day: int, month: int, year: int | None, today: date) -> date | Non
 
 def find_deadline(text: str, today: date) -> date | None:
     found: list[date] = []
-    for m in DATE_RE.finditer(text or ""):
-        day, month = int(m.group(1)), int(m.group(2))
-        year = int(m.group(3)) if m.group(3) else None
+    for match in DATE_RE.finditer(text or ""):
+        day, month = int(match.group(1)), int(match.group(2))
+        year = int(match.group(3)) if match.group(3) else None
         if 1 <= day <= 31 and 1 <= month <= 12:
-            d = _fix_year(day, month, year, today)
-            if d:
-                found.append(d)
-    for m in DAY_MONTH_RE.finditer(text or ""):
-        d = _fix_year(int(m.group(1)), MONTHS[m.group(2).lower()], None, today)
-        if d:
-            found.append(d)
-    for m in REL_RE.finditer(text or ""):
-        word = m.group(1).lower()
+            value = _fix_year(day, month, year, today)
+            if value:
+                found.append(value)
+    for match in DAY_MONTH_RE.finditer(text or ""):
+        value = _fix_year(int(match.group(1)), MONTHS[match.group(2).lower()], None, today)
+        if value:
+            found.append(value)
+    for match in REL_RE.finditer(text or ""):
+        word = match.group(1).lower()
         if word == "сегодня":
             found.append(today)
         elif word == "завтра":
             found.append(today + timedelta(days=1))
         elif word == "послезавтра":
             found.append(today + timedelta(days=2))
-        elif m.group(2):
-            found.append(today + timedelta(days=int(m.group(2))))
-    if not found:
+        elif match.group(2):
+            found.append(today + timedelta(days=int(match.group(2))))
+    return min(found) if found else None
+
+
+def find_time(text: str) -> str | None:
+    match = TIME_RE.search(text or "")
+    if not match:
         return None
-    return min(found)
+    return f"{int(match.group(1)):02d}:{match.group(2)}"
 
 
 def _clean_action(sentence: str, chat: bool = False) -> str:
     text = sentence.strip(" .!?…")
-    if chat:  # в транскрипте чата убираем префикс «Имя: »
+    if chat:
         text = re.sub(r"^[^:\n]{1,40}:\s*", "", text)
     text = re.sub(r"^(итак|также|и ещё|и еще|кроме того)[,\s]+", "", text, flags=re.I)
     text = re.sub(
@@ -143,19 +187,28 @@ def _clean_action(sentence: str, chat: bool = False) -> str:
     return text[0].upper() + text[1:]
 
 
+def _hit(text: str, markers) -> bool:
+    low = (text or "").lower()
+    return any(marker in low for marker in markers)
+
+
+# ---------------------------------------------------------------- эвристика
 def heuristic(text: str, subject: str = "", sender: str = "", chat: bool = False) -> dict:
     today = date.today()
     body = text or ""
     sentences = _sentences(body)
     lowered = body.lower()
 
+    spam_score = sum(1 for m in SPAM_MARKERS if m in lowered)
+    fyi_score = sum(1 for m in FYI_MARKERS if m in lowered)
+    event_score = sum(1 for m in EVENT_MARKERS if m in lowered)
+
     asks: list[str] = []
     for sentence in sentences:
         low = sentence.lower()
-        if NEGATED_ASK_RE.search(sentence) and "?" not in sentence:
+        if _hit(sentence, ("не нужно", "не требуется", "не надо", "нет необходимости")) and "?" not in sentence:
             continue
-        if any(m in low for m in REQUEST_MARKERS) or (
-                "?" in sentence and len(sentence) < 400):
+        if any(m in low for m in REQUEST_MARKERS) or ("?" in sentence and len(sentence) < 400):
             asks.append(_clean_action(sentence, chat))
     seen, uniq_asks = set(), []
     for ask in asks:
@@ -165,22 +218,59 @@ def heuristic(text: str, subject: str = "", sender: str = "", chat: bool = False
             uniq_asks.append(ask[:180])
 
     deadline = find_deadline(body, today)
-    if not uniq_asks:  # нечего делать — срок не нужен
+    event_time = find_time(body)
+    risks = [s for s in sentences if any(m in s.lower() for m in RISK_MARKERS)][:3]
+    links = sorted(set(URL_RE.findall(body)))[:10]
+
+    # --- классификация
+    kind = "task"
+    if spam_score >= 2:
+        kind = "spam"
+    elif event_score >= 1 and (event_time or deadline):
+        kind = "event"
+    elif fyi_score >= 1 and not uniq_asks:
+        kind = "fyi"
+    elif not uniq_asks and not deadline:
+        kind = "fyi"
+
+    # --- категория
+    category = "work"
+    if _hit(body, FINANCE_MARKERS):
+        category = "finance"
+    elif _hit(body, HEALTH_MARKERS):
+        category = "health"
+    elif not _hit(body, WORK_MARKERS) and _hit(body, ("семь", "дом", "друг", "отпуск", "билет")):
+        category = "personal"
+
+    # --- роль отправителя
+    low_sender = (sender or "").lower()
+    if any(marker in low_sender for marker in BOT_MARKERS):
+        sender_role = "bot"
+    elif any(marker in low_sender for marker in ("team", "support", "info", "sales", "hr")):
+        sender_role = "colleague"
+    else:
+        sender_role = "unknown"
+
+    if kind in ("spam", "fyi") and category not in ("finance", "health"):
+        category = "other"
+
+    if not uniq_asks:
         deadline = None
 
-    risks = [s for s in sentences if any(m in s.lower() for m in RISK_MARKERS)][:3]
-
+    # --- приоритет
     priority = "normal"
-    if any(m in lowered for m in URGENT_MARKERS):
+    if _hit(body, URGENT_MARKERS):
         priority = "high"
     if deadline:
         days_left = (deadline - today).days
-        if days_left <= 3:
+        if days_left <= 1:
             priority = "high"
-        elif days_left <= 10 and priority == "normal":
+        elif days_left <= 7 and priority == "normal":
             priority = "medium"
-    if not uniq_asks:
+    if kind == "spam" or kind == "fyi":
         priority = "low"
+    if kind == "spam":
+        uniq_asks = []
 
     meaningful = [s for s in sentences
                   if not GREETING_RE.match(s.strip()) and len(s) > 15
@@ -190,38 +280,69 @@ def heuristic(text: str, subject: str = "", sender: str = "", chat: bool = False
     elif sentences:
         summary = " ".join(sentences[:2])[:320]
     else:
-        summary = subject or "(пустое письмо)"
-    if len(summary) < len(body) and summary and not summary.endswith((".", "!", "?", "…")):
-        summary += "…"
+        summary = subject or "(пустое сообщение)"
+
+    event_start = None
+    if kind == "event":
+        day = deadline or today
+        event_start = f"{day.isoformat()}T{event_time or '10:00'}"
 
     return {
+        "kind": kind,
         "summary": summary,
         "asks": uniq_asks[:7],
         "actions": uniq_asks[:7],
         "risks": risks,
         "deadline": deadline.isoformat() if deadline else None,
         "priority": priority,
-        "links": sorted(set(URL_RE.findall(body)))[:10],
+        "category": category,
+        "sender_role": sender_role,
+        "event_start": event_start,
+        "event_end": None,
+        "links": links,
         "engine": "heuristic",
     }
 
 
-PROMPT = """Ты — деловой ассистент руководителя. Разбери письмо и верни СТРОГО JSON без пояснений.
+# ---------------------------------------------------------------- LLM
+PROMPT = """Ты — продвинутый персональный ассистент и специалист по продуктивности.
+Управляешь входящим потоком: Email, WhatsApp, Telegram. Проводишь семантический
+анализ, выделяешь сущности и превращаешь сообщения в структурированный план
+действий для календаря.
 
-Поля:
-- "summary": суть письма, 1-2 предложения, по-русски;
-- "asks": массив просьб/требований, что от получателя хотят (кратко, по-русски);
-- "actions": массив конкретных шагов исполнителю, начиная с глагола;
-- "risks": массив рисков/последствий, если есть;
-- "deadline": дата ISO (YYYY-MM-DD) или null;
-- "priority": "high" | "medium" | "normal" | "low".
+Верни СТРОГО JSON без пояснений и без markdown:
+{
+  "kind": "spam" | "fyi" | "task" | "event",
+  "summary": "суть в одном предложении, по-русски",
+  "sender_role": "vip" | "colleague" | "client" | "bot" | "unknown",
+  "category": "work" | "personal" | "finance" | "health" | "other",
+  "priority": "high" | "medium" | "low" | "normal",
+  "deadline": "YYYY-MM-DD" | null,
+  "event_start": "YYYY-MM-DDTHH:MM" | null,
+  "event_end": "YYYY-MM-DDTHH:MM" | null,
+  "asks": ["что просят, кратко"],
+  "actions": ["конкретный шаг, с глагола в инфинитиве: «Отправить отчёт»"],
+  "risks": ["последствия, если не сделать"]
+}
 
-Правила: не выдумывай факты, которых нет в письме. Всё по-русски. Если письмо информационное — "asks" и "actions" пустые, priority "low". Сегодняшняя дата: {today}.
+Правила:
+- spam: реклама, казино, «выигрыш», массовые рассылки — actions пустой, priority low;
+- fyi: чеки, доставка, уведомления сервисов — действия не нужны, priority low;
+- event: есть дата/время встречи, звонка, приглашения — заполни event_start;
+- task: есть просьба или требование — action items обязательны;
+- дедлайн неявный вычисляй по контексту: «срочно»/«сегодня» = сегодня,
+  «к концу недели» = ближайшая пятница, «на следующей неделе» = следующий вторник;
+- priority high: дедлайны < 24 часов, аварии, руководство, ключевые клиенты;
+  medium: дедлайн в течение недели; low: неспешные просьбы и рассылки;
+- названия задач: глагол + объект, до 60 символов, без «нужно» и «прошу»;
+- категория: деньги/счета/штрафы → finance, врач/аптека → health.
 
-Отправитель: {sender}
-Тема: {subject}
+Сегодня: {today}.
+Источник: {source}.
+Отправитель: {sender}.
+Тема: {subject}.
 
-Текст:
+Текст сообщения:
 {body}
 """
 
@@ -243,7 +364,6 @@ def _read_key(env_names, filename: str) -> str:
 
 
 def provider_config() -> dict | None:
-    """Первый доступный провайдер: DeepSeek → Claude → Gemini (или LLM_PROVIDER)."""
     configs = {
         "deepseek": {
             "name": "deepseek",
@@ -254,7 +374,7 @@ def provider_config() -> dict | None:
         },
         "anthropic": {
             "name": "anthropic",
-            "model": os.environ.get("CLAUDE_MODEL", "claude-3-5-haiku-latest"),
+            "model": os.environ.get("CLAUDE_MODEL", "claude-haiku-4-5"),
             "key": _read_key(["ANTHROPIC_API_KEY", "CLAUDE_API_KEY"], "claude_key.txt"),
             "url": os.environ.get("ANTHROPIC_API_URL",
                                   "https://api.anthropic.com/v1/messages"),
@@ -283,6 +403,48 @@ def provider_status() -> dict:
             "engine": f"llm:{config['name']}:{config['model']}"}
 
 
+_MODEL_CACHE: dict = {}
+
+
+def _http_get_json(url: str, headers: dict) -> dict:
+    request = urllib.request.Request(url, headers=headers, method="GET")
+    with urllib.request.urlopen(request, timeout=25) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def _discover_model(config: dict) -> str | None:
+    name = config["name"]
+    if name in _MODEL_CACHE:
+        return _MODEL_CACHE[name]
+    found = None
+    try:
+        if name == "anthropic":
+            base = config["url"].rsplit("/messages", 1)[0]
+            data = _http_get_json(base + "/models?limit=50",
+                                  {"x-api-key": config["key"],
+                                   "anthropic-version": "2023-06-01"})
+            ids = [item.get("id", "") for item in data.get("data", [])]
+            found = next((i for i in ids if "haiku" in i), ids[0] if ids else None)
+        elif name == "gemini":
+            data = _http_get_json(config["url"] + "/models?key=" + config["key"], {})
+            usable = [m.get("name", "").replace("models/", "")
+                      for m in data.get("models", [])
+                      if "generateContent" in (m.get("supportedGenerationMethods") or [])]
+            found = (next((m for m in usable if "flash-lite" in m), None)
+                     or next((m for m in usable if "flash" in m), None)
+                     or (usable[0] if usable else None))
+        elif name == "deepseek":
+            data = _http_get_json("https://api.deepseek.com/models",
+                                  {"Authorization": "Bearer " + config["key"]})
+            ids = [item.get("id", "") for item in data.get("data", [])]
+            found = next((i for i in ids if "chat" in i), ids[0] if ids else None)
+    except Exception:
+        found = None
+    if found:
+        _MODEL_CACHE[name] = found
+    return found
+
+
 def _post_json(url: str, payload: dict, headers: dict) -> dict:
     request = urllib.request.Request(
         url,
@@ -297,12 +459,9 @@ def _post_json(url: str, payload: dict, headers: dict) -> dict:
 def _call_deepseek(config: dict, prompt: str) -> str:
     data = _post_json(
         config["url"],
-        {
-            "model": config["model"],
-            "temperature": 0.1,
-            "response_format": {"type": "json_object"},
-            "messages": [{"role": "user", "content": prompt}],
-        },
+        {"model": config["model"], "temperature": 0.1,
+         "response_format": {"type": "json_object"},
+         "messages": [{"role": "user", "content": prompt}]},
         {"Authorization": f"Bearer {config['key']}"},
     )
     return data["choices"][0]["message"]["content"]
@@ -311,32 +470,21 @@ def _call_deepseek(config: dict, prompt: str) -> str:
 def _call_anthropic(config: dict, prompt: str) -> str:
     data = _post_json(
         config["url"],
-        {
-            "model": config["model"],
-            "max_tokens": 1024,
-            "temperature": 0.1,
-            "messages": [{"role": "user", "content": prompt}],
-        },
-        {
-            "x-api-key": config["key"],
-            "anthropic-version": "2023-06-01",
-        },
+        {"model": config["model"], "max_tokens": 1200, "temperature": 0.1,
+         "messages": [{"role": "user", "content": prompt}]},
+        {"x-api-key": config["key"], "anthropic-version": "2023-06-01"},
     )
-    blocks = data.get("content") or []
-    return "".join(block.get("text", "") for block in blocks if isinstance(block, dict))
+    return "".join(block.get("text", "") for block in data.get("content") or []
+                   if isinstance(block, dict))
 
 
 def _call_gemini(config: dict, prompt: str) -> str:
     url = f"{config['url']}/models/{config['model']}:generateContent?key={config['key']}"
     data = _post_json(
         url,
-        {
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "temperature": 0.1,
-                "responseMimeType": "application/json",
-            },
-        },
+        {"contents": [{"parts": [{"text": prompt}]}],
+         "generationConfig": {"temperature": 0.1,
+                              "responseMimeType": "application/json"}},
         {},
     )
     candidates = data.get("candidates") or []
@@ -346,11 +494,8 @@ def _call_gemini(config: dict, prompt: str) -> str:
     return "".join(part.get("text", "") for part in parts if isinstance(part, dict))
 
 
-CALLERS = {
-    "deepseek": _call_deepseek,
-    "anthropic": _call_anthropic,
-    "gemini": _call_gemini,
-}
+CALLERS = {"deepseek": _call_deepseek, "anthropic": _call_anthropic,
+           "gemini": _call_gemini}
 
 
 def _extract_json(text: str) -> dict:
@@ -358,79 +503,79 @@ def _extract_json(text: str) -> dict:
     if text.startswith("```"):
         text = re.sub(r"^```[a-zA-Z]*", "", text)
         text = re.sub(r"```\s*$", "", text).strip()
-    start = text.find("{")
-    end = text.rfind("}")
+    start, end = text.find("{"), text.rfind("}")
     if start >= 0 and end > start:
         text = text[start:end + 1]
     return json.loads(text)
 
 
-def _as_list(value) -> list:
+def _as_list(value, limit: int = 7) -> list:
     if isinstance(value, list):
-        return [str(item).strip()[:180] for item in value if str(item).strip()][:7]
+        return [str(item).strip()[:180] for item in value if str(item).strip()][:limit]
     if isinstance(value, str) and value.strip():
         return [value.strip()[:180]]
     return []
 
 
-
-_MODEL_CACHE: dict = {}
-
-
-def _http_get_json(url: str, headers: dict) -> dict:
-    request = urllib.request.Request(url, headers=headers, method="GET")
-    with urllib.request.urlopen(request, timeout=25) as response:
-        return json.loads(response.read().decode("utf-8"))
-
-
-def _discover_model(config: dict) -> str | None:
-    """Если модель из конфига устарела — берём актуальную из каталога провайдера."""
-    name = config["name"]
-    if name in _MODEL_CACHE:
-        return _MODEL_CACHE[name]
-    found = None
+def _parse_iso(value) -> str | None:
+    if not value:
+        return None
+    text = str(value).strip()[:16]
     try:
-        if name == "anthropic":
-            base = config["url"].rsplit("/messages", 1)[0]
-            data = _http_get_json(
-                base + "/models?limit=50",
-                {"x-api-key": config["key"], "anthropic-version": "2023-06-01"})
-            ids = [item.get("id", "") for item in data.get("data", [])]
-            found = next((i for i in ids if "haiku" in i), ids[0] if ids else None)
-        elif name == "gemini":
-            data = _http_get_json(
-                config["url"] + "/models?key=" + config["key"], {})
-            models = data.get("models", [])
-            usable = [
-                m.get("name", "").replace("models/", "")
-                for m in models
-                if "generateContent" in (m.get("supportedGenerationMethods") or [])
-            ]
-            found = (
-                next((m for m in usable if "flash-lite" in m), None)
-                or next((m for m in usable if "flash" in m), None)
-                or (usable[0] if usable else None)
-            )
-        elif name == "deepseek":
-            data = _http_get_json(
-                "https://api.deepseek.com/models",
-                {"Authorization": "Bearer " + config["key"]})
-            ids = [item.get("id", "") for item in data.get("data", [])]
-            found = next((i for i in ids if "chat" in i), ids[0] if ids else None)
-    except Exception:
-        found = None
-    if found:
-        _MODEL_CACHE[name] = found
-    return found
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        try:
+            parsed = date.fromisoformat(text[:10])
+        except ValueError:
+            return None
+    return parsed.isoformat(timespec="minutes") if isinstance(parsed, datetime) else parsed.isoformat()
+
+
+def _normalize(parsed: dict, subject: str, body: str, engine: str) -> dict:
+    kind = str(parsed.get("kind") or "task").lower()
+    if kind not in ("spam", "fyi", "task", "event"):
+        kind = "task"
+    category = str(parsed.get("category") or "work").lower()
+    if category not in CATEGORY_LABELS:
+        category = "other"
+    sender_role = str(parsed.get("sender_role") or "unknown").lower()
+    if sender_role not in ("vip", "colleague", "client", "bot", "unknown"):
+        sender_role = "unknown"
+    priority = str(parsed.get("priority") or "normal").lower()
+    if priority not in ("high", "medium", "low", "normal"):
+        priority = "normal"
+    if kind in ("spam", "fyi"):
+        priority = "low"
+
+    actions = _as_list(parsed.get("actions")) or _as_list(parsed.get("asks"))
+    if kind in ("spam", "fyi"):
+        actions = []
+
+    return {
+        "kind": kind,
+        "summary": str(parsed.get("summary") or "").strip()[:400] or subject,
+        "asks": _as_list(parsed.get("asks")),
+        "actions": actions,
+        "risks": _as_list(parsed.get("risks"), limit=3),
+        "deadline": _parse_iso(parsed.get("deadline")),
+        "priority": priority,
+        "category": category,
+        "sender_role": sender_role,
+        "event_start": _parse_iso(parsed.get("event_start")),
+        "event_end": _parse_iso(parsed.get("event_end")),
+        "links": sorted(set(URL_RE.findall(body or "")))[:10],
+        "engine": engine,
+    }
 
 
 def _llm_analyze(config: dict, subject: str, sender: str, body: str,
-                 chat: bool = False) -> dict:
+                 chat: bool = False, source: str = "mail") -> dict:
     prompt = PROMPT.format(
         today=date.today().isoformat(),
+        source=source,
         sender=sender or "-",
         subject=subject or "-",
-        body=(("Транскрипт чата WhatsApp.\n" if chat else "") + (body or ""))[:12000],
+        body=(("Транскрипт чата.\n" if chat else "") + (body or ""))[:12000],
     )
     try:
         raw = CALLERS[config["name"]](config, prompt)
@@ -442,42 +587,26 @@ def _llm_analyze(config: dict, subject: str, sender: str, body: str,
             raise
         config = dict(config, model=alternative)
         raw = CALLERS[config["name"]](config, prompt)
-    parsed = _extract_json(raw)
-
-    deadline = parsed.get("deadline")
-    if deadline:
-        try:
-            deadline = date.fromisoformat(str(deadline)[:10]).isoformat()
-        except ValueError:
-            deadline = None
-    priority = str(parsed.get("priority") or "normal").lower()
-    if priority not in ("high", "medium", "normal", "low"):
-        priority = "normal"
-
-    return {
-        "summary": str(parsed.get("summary") or "").strip()[:400] or subject,
-        "asks": _as_list(parsed.get("asks")),
-        "actions": _as_list(parsed.get("actions")) or _as_list(parsed.get("asks")),
-        "risks": _as_list(parsed.get("risks")),
-        "deadline": deadline,
-        "priority": priority,
-        "links": sorted(set(URL_RE.findall(body or "")))[:10],
-        "engine": f"llm:{config['name']}:{config['model']}",
-    }
+    parsed = _normalize(_extract_json(raw), subject, body,
+                        f"llm:{config['name']}:{config['model']}")
+    return parsed
 
 
-def analyze_message(subject: str, sender: str, body: str, chat: bool = False) -> dict:
+def analyze_message(subject: str, sender: str, body: str, chat: bool = False,
+                    source: str = "mail") -> dict:
     """Основная точка входа: LLM при наличии ключа, иначе эвристика."""
     config = provider_config()
     if config:
         try:
-            return _llm_analyze(config, subject, sender, body, chat=chat)
+            return _llm_analyze(config, subject, sender, body, chat=chat, source=source)
         except Exception:
-            pass  # упал провайдер — не теряем письмо, работает эвристика
-    return heuristic(body, subject, sender, chat=chat)
+            pass
+    result = heuristic(body, subject, sender, chat=chat)
+    result["source"] = source
+    return result
 
 
-if __name__ == "__main__":  # быстрая проверка без сервера
+if __name__ == "__main__":  # быстрая проверка
     demo = ("Прошу предоставить акт сверки за 2026 год до 12.12.2026. "
             "Без него не сможем закрыть период, иначе будет штраф. "
             "Также подтвердите получение этого письма.")

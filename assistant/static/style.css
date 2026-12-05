@@ -409,3 +409,61 @@ body.is-offline .offline { display: block; }
 }
 .modal-actions { display: flex; gap: 10px; }
 .modal-actions .btn { width: auto; flex: 1; }
+
+/* ---------------------------------------------------------- календарь */
+.cal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.cal-actions { display: flex; gap: 6px; }
+.cal-title { font-size: 15px; font-weight: 650; margin: 4px 2px 10px; color: var(--text); }
+.cal-toolbar { display: flex; gap: 8px; margin-bottom: 12px; }
+.cal-toolbar .btn { padding: 9px 12px; font-size: 13px; }
+
+.seg { display: inline-flex; background: var(--bg-soft); border: 1px solid var(--line); border-radius: 11px; padding: 3px; }
+.seg button { border: 0; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 600; padding: 6px 11px; border-radius: 9px; cursor: pointer; }
+.seg button.on { background: var(--card-2); color: var(--text); }
+
+.cal-day { display: grid; gap: 6px; }
+.cal-row { display: flex; gap: 10px; padding: 8px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); margin-bottom: 6px; }
+.cal-row.today { border-color: var(--accent); }
+.cal-date { width: 42px; text-align: center; flex: none; }
+.cal-date b { display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; }
+.cal-date span { font-size: 17px; font-weight: 700; }
+.cal-cells { flex: 1; display: grid; gap: 5px; }
+.cal-empty { color: var(--muted); font-size: 12px; }
+.cal-task { display: flex; gap: 6px; align-items: baseline; padding: 7px 9px; border-radius: 9px; background: var(--card-2); font-size: 13px; border-left: 3px solid var(--normal); cursor: pointer; }
+.cal-task.p-high { border-left-color: var(--high); }
+.cal-task.p-medium { border-left-color: var(--medium); }
+.cal-task.p-low { border-left-color: var(--low); }
+.cal-time { color: var(--muted); font-size: 11.5px; flex: none; }
+.cal-text { flex: 1; line-height: 1.3; }
+
+.month-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+.month-head { text-align: center; font-size: 10.5px; color: var(--muted); padding: 2px 0 4px; text-transform: uppercase; letter-spacing: .5px; }
+.month-cell { min-height: 52px; border-radius: 9px; background: var(--card); border: 1px solid var(--line); padding: 4px; cursor: pointer; }
+.month-cell.dim { opacity: .4; }
+.month-cell.weekend { background: var(--bg-soft); }
+.month-cell.today { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.month-cell .num { font-size: 12px; font-weight: 600; }
+.month-cell .dots { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 3px; }
+.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--normal); display: inline-block; }
+.dot.p-high { background: var(--high); }
+.dot.p-medium { background: var(--medium); }
+.dot.p-low { background: var(--low); }
+.more { font-size: 9px; color: var(--muted); }
+
+.badge.kind { background: rgba(147, 164, 196, .14); color: #b9c8e3; border-color: rgba(147, 164, 196, .25); }
+.badge.cat { background: rgba(47, 208, 138, .1); color: #7fe0b4; border-color: rgba(47, 208, 138, .22); }
+.mini-tag { font-size: 9.5px; color: #ffc45c; border: 1px solid rgba(255, 196, 92, .3); border-radius: 6px; padding: 0 4px; }
+
+label.check { display: flex; align-items: center; gap: 9px; font-size: 13.5px; color: var(--text); margin: 6px 0 12px; }
+label.check input { width: 18px; height: 18px; accent-color: var(--accent); }
+
+textarea {
+  width: 100%;
+  padding: 12px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--bg-soft);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
