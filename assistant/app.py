@@ -502,7 +502,7 @@ def row_to_message(row) -> dict:
         "SELECT * FROM tasks WHERE msg_id = ? ORDER BY id",
         (row["id"],)).fetchall()
     attachment_rows = conn.execute(
-        """SELECT id, filename, mime, size, chars, note, path
+        """SELECT id, filename, mime, size, chars, note, pii, path
            FROM attachments WHERE msg_id = ? ORDER BY id""",
         (row["id"],)).fetchall()
     data = {
