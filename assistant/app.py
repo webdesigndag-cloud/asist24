@@ -556,9 +556,10 @@ def auto_plan(cfg: dict | None = None) -> dict:
         if len(items) <= max_per_day:
             continue
         movable = [item for item in items
-                   if item["priority"] in ("low", "normal")
+                   if item["priority"] in ("low", "normal", "medium")
                    and (item.get("manual") or not item["due"] or item["due"] > day)]
-        movable.sort(key=lambda item: (item["priority"] != "low", item["id"]))
+        order = {"low": 0, "normal": 1, "medium": 2}
+        movable.sort(key=lambda item: (order.get(item["priority"], 3), item["id"]))
         target_day = date.fromisoformat(day)
         for item in movable[:len(items) - max_per_day]:
             target_day += timedelta(days=1)
