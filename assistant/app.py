@@ -56,6 +56,7 @@ DEFAULT_CONFIG = {
     "imap_host": "imap.yandex.ru",
     "imap_port": 993,
     "imap_connect_host": "",
+    "imap_tls": "ssl",
     "digest_time": "09:00",
     "last_digest_date": "",
     "deepseek_key": "",
@@ -235,7 +236,8 @@ def collect_mail(cfg: dict) -> dict:
     imap_port = int(cfg.get("imap_port") or 993)
     connect_host = str(cfg.get("imap_connect_host") or "").strip() or None
     imap = mf.imap_connect(imap_host, imap_port, cfg["login"], cfg["password"],
-                           connect_host=connect_host)
+                           connect_host=connect_host,
+                           tls=str(cfg.get("imap_tls") or "ssl"))
     try:
         for folder in [f.strip() for f in str(cfg.get("folders") or "INBOX").split(",") if f.strip()]:
             box = mf.imap_utf7_encode(folder)
@@ -848,15 +850,16 @@ class Handler(BaseHTTPRequestHandler):
                 cfg = load_config()
                 for key in ("login", "password", "sender", "folders", "digest_time",
                             "telegram_token", "day_start", "deepseek_key",
-                            "imap_host", "imap_connect_host"):
+                            "imap_host", "imap_connect_host", "imap_tls"):
                     if key in payload and payload[key] is not None:
                         cfg[key] = str(payload[key]).strip()
                 for flag in ("telegram_enabled", "auto_plan"):
                     if flag in payload:
                         cfg[flag] = bool(payload[flag])
-                for number in ("limit", "max_per_day", "imap_port"):
+                for number, upper in (("limit", 500), ("max_per_day", 50),
+                                      ("imap_port", 65535)):
                     if number in payload and payload[number] not in (None, ""):
-                        cfg[number] = max(1, min(500, int(payload[number])))
+                        cfg[number] = max(1, min(upper, int(payload[number])))
                 save_config(cfg)
                 apply_llm_env(cfg)
                 return self._json({"ok": True,

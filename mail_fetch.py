@@ -348,33 +348,66 @@ def send_id(imap):
         pass
 
 
-class IPv4IMAP4_SSL(imaplib.IMAP4_SSL):
-    """IMAP по IPv4 с возможностью ходить через туннель.
+class _IPv4Mixin:
+    """Подключение по IPv4 с возможностью идти через туннель.
 
-    connect_host — куда реально подключаться (например 127.0.0.1 при SSH-туннеле),
+    connect_host — куда реально подключаться (например host.docker.internal),
     host остаётся именем сервера для TLS (SNI и проверка сертификата).
     """
 
     connect_host = None
 
-    def _create_socket(self, timeout):
-        target = self.connect_host or self.host
+    def _target(self):
+        return self.connect_host or self.host
+
+    def _ipv4_socket(self, timeout):
+        target = self._target()
         try:
             info = socket.getaddrinfo(target, self.port, socket.AF_INET,
                                       socket.SOCK_STREAM)
             address = info[0][4][0]
-            sock = socket.create_connection((address, self.port), timeout)
+            return socket.create_connection((address, self.port), timeout)
         except OSError:
-            sock = socket.create_connection((target, self.port), timeout)
+            return socket.create_connection((target, self.port), timeout)
+
+
+class IPv4IMAP4_SSL(_IPv4Mixin, imaplib.IMAP4_SSL):
+    """IMAP с неявным TLS (порт 993)."""
+
+    def __init__(self, host, port, connect_host=None, timeout=None, **kwargs):
+        self.connect_host = connect_host
+        super().__init__(host, port, timeout=timeout, **kwargs)
+
+    def _create_socket(self, timeout):
+        sock = self._ipv4_socket(timeout)
         return self.ssl_context.wrap_socket(sock, server_hostname=self.host)
 
 
+class IPv4IMAP4_STARTTLS(_IPv4Mixin, imaplib.IMAP4):
+    """IMAP с явным STARTTLS (порт 143)."""
+
+    def __init__(self, host, port, connect_host=None, timeout=None, ssl_context=None):
+        self.connect_host = connect_host
+        self._ssl_context = ssl_context or ssl.create_default_context()
+        super().__init__(host, port, timeout=timeout)
+
+    def _create_socket(self, timeout):
+        return self._ipv4_socket(timeout)
+
+    def upgrade_tls(self):
+        self.starttls(ssl_context=self._ssl_context)
+
+
 def imap_connect(host: str, port: int, login: str, password: str,
-                 connect_host: str | None = None):
+                 connect_host: str | None = None, tls: str = "ssl"):
     ctx = ssl.create_default_context()
-    imap = IPv4IMAP4_SSL(host, port, ssl_context=ctx, timeout=45)
-    if connect_host:
-        imap.connect_host = connect_host
+    if tls == "starttls":
+        imap = IPv4IMAP4_STARTTLS(host, port, connect_host=connect_host,
+                                  timeout=45, ssl_context=ctx)
+        imap.upgrade_tls()
+    else:
+        imap = IPv4IMAP4_SSL(host, port, connect_host=connect_host,
+                             ssl_context=ctx, timeout=45)
     try:
         imap.login(login, password)
     except imaplib.IMAP4.error as exc:
