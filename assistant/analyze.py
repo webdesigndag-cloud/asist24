@@ -592,7 +592,8 @@ def _deadline_value(raw, body: str) -> str | None:
     return value
 
 
-def _normalize(parsed: dict, subject: str, body: str, engine: str) -> dict:
+def _normalize(parsed: dict, subject: str, body: str, engine: str,
+               attachment_text: str = "") -> dict:
     kind = str(parsed.get("kind") or "task").lower()
     if kind not in ("spam", "fyi", "task", "event"):
         kind = "task"
@@ -605,9 +606,10 @@ def _normalize(parsed: dict, subject: str, body: str, engine: str) -> dict:
     priority = str(parsed.get("priority") or "normal").lower()
     if priority not in ("high", "medium", "low", "normal"):
         priority = "normal"
-    deadline_value = _deadline_value(parsed.get("deadline"), body)
+    full_text = (body or "") + "\n" + (attachment_text or "")
+    deadline_value = _deadline_value(parsed.get("deadline"), full_text)
     if priority == "high":
-        urgent_words = any(m in (body or "").lower() for m in URGENT_BODY_MARKERS)
+        urgent_words = any(m in full_text.lower() for m in URGENT_BODY_MARKERS)
         near_deadline = False
         if deadline_value:
             try:
@@ -672,7 +674,8 @@ def _llm_analyze(config: dict, subject: str, sender: str, body: str,
         config = dict(config, model=alternative)
         raw = CALLERS[config["name"]](config, prompt)
     parsed = _normalize(_extract_json(raw), subject, body,
-                        f"llm:{config['name']}:{config['model']}")
+                        f"llm:{config['name']}:{config['model']}",
+                        attachment_text=attachment_text)
     return parsed
 
 
