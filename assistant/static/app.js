@@ -304,8 +304,9 @@ function renderSettings() {
     <div class="field">
       <label>Ключ DeepSeek</label>
       <input id="cfg-deepseek" type="password" placeholder="${cfg.has_deepseek ? 'сохранён (оставьте пустым)' : 'sk-...'}">
-      <div class="hint">platform.deepseek.com → API keys. Без ключа работает встроенная эвристика; с ключом — семантический разбор по роли ассистента.</div>
+      <div class="hint">platform.deepseek.com → API keys (ключ начинается с sk-). Без ключа работает встроенная эвристика.</div>
     </div>
+    <button class="btn" id="llm-check">Проверить ключ</button>
 
     <div class="section-title">Календарь и автоплан</div>
     <div class="field">
@@ -381,6 +382,14 @@ function renderSettings() {
         return render();
       }
       await doRefresh(true);
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $('#llm-check').addEventListener('click', async () => {
+    try {
+      const result = await api('/api/llm/check');
+      if (result.ok) toast(`Ключ рабочий: ${result.provider} · ${result.model}`);
+      else toast(`Ошибка: ${result.error || result.status || 'нет доступа'}`, true);
     } catch (err) { toast(err.message, true); }
   });
 

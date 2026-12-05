@@ -592,6 +592,27 @@ def _llm_analyze(config: dict, subject: str, sender: str, body: str,
     return parsed
 
 
+def ping() -> dict:
+    """Быстрая проверка ключа: один короткий запрос к провайдеру."""
+    config = provider_config()
+    if not config:
+        return {"ok": False, "error": "Ключ не задан"}
+    try:
+        raw = CALLERS[config["name"]](config, 'Ответь строго JSON: {"ok": true}')
+        return {"ok": True, "provider": config["name"], "model": config["model"],
+                "reply": (raw or "")[:120]}
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", "replace")[:300]
+        except Exception:
+            pass
+        return {"ok": False, "provider": config["name"], "status": exc.code,
+                "error": detail or str(exc)}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "provider": config["name"], "error": str(exc)[:300]}
+
+
 def analyze_message(subject: str, sender: str, body: str, chat: bool = False,
                     source: str = "mail") -> dict:
     """Основная точка входа: LLM при наличии ключа, иначе эвристика."""
