@@ -53,6 +53,9 @@ DEFAULT_CONFIG = {
     "sender": "rcrmzrd@mail.ru",
     "folders": "INBOX",
     "limit": 20,
+    "imap_host": "imap.yandex.ru",
+    "imap_port": 993,
+    "imap_connect_host": "",
     "digest_time": "09:00",
     "last_digest_date": "",
     "deepseek_key": "",
@@ -228,7 +231,11 @@ def collect_mail(cfg: dict) -> dict:
         raise RuntimeError("Не заданы логин и пароль приложения в настройках.")
 
     stats = {"fetched": 0, "new": 0, "folders": []}
-    imap = mf.imap_connect("imap.yandex.ru", 993, cfg["login"], cfg["password"])
+    imap_host = str(cfg.get("imap_host") or "imap.yandex.ru")
+    imap_port = int(cfg.get("imap_port") or 993)
+    connect_host = str(cfg.get("imap_connect_host") or "").strip() or None
+    imap = mf.imap_connect(imap_host, imap_port, cfg["login"], cfg["password"],
+                           connect_host=connect_host)
     try:
         for folder in [f.strip() for f in str(cfg.get("folders") or "INBOX").split(",") if f.strip()]:
             box = mf.imap_utf7_encode(folder)
@@ -840,13 +847,14 @@ class Handler(BaseHTTPRequestHandler):
                 payload = self._body()
                 cfg = load_config()
                 for key in ("login", "password", "sender", "folders", "digest_time",
-                            "telegram_token", "day_start", "deepseek_key"):
+                            "telegram_token", "day_start", "deepseek_key",
+                            "imap_host", "imap_connect_host"):
                     if key in payload and payload[key] is not None:
                         cfg[key] = str(payload[key]).strip()
                 for flag in ("telegram_enabled", "auto_plan"):
                     if flag in payload:
                         cfg[flag] = bool(payload[flag])
-                for number in ("limit", "max_per_day"):
+                for number in ("limit", "max_per_day", "imap_port"):
                     if number in payload and payload[number] not in (None, ""):
                         cfg[number] = max(1, min(500, int(payload[number])))
                 save_config(cfg)

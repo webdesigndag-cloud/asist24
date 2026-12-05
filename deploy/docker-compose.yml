@@ -14,6 +14,8 @@ services:
     volumes:
       - ./data:/app/assistant/data
       - ./inbox:/app/assistant/inbox
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     expose:
       - "8765"
     logging:
