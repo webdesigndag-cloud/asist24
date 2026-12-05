@@ -339,7 +339,8 @@ def task_slot(result: dict) -> tuple[str | None, str | None]:
         return str(deadline)[:10], None
     if result.get("kind") in ("spam", "fyi"):
         return None, None
-    return None, None
+    # задача без явного срока — ставим на сегодня, потом разложит автоплан
+    return date.today().isoformat(), None
 
 
 def refresh(cfg: dict) -> dict:
@@ -553,8 +554,6 @@ def auto_plan(cfg: dict | None = None) -> dict:
     for day in sorted(by_day):
         items = by_day[day]
         if len(items) <= max_per_day:
-            continue
-        if not any(item["priority"] == "high" for item in items):
             continue
         movable = [item for item in items
                    if item["priority"] in ("low", "normal")
