@@ -635,10 +635,10 @@ def auto_plan(cfg: dict | None = None) -> dict:
         items = by_day[day]
         if len(items) <= max_per_day:
             continue
+        # переносим всё, у чего нет жёсткого срока; срочные — в последнюю очередь
         movable = [item for item in items
-                   if item["priority"] in ("low", "normal", "medium")
-                   and (item.get("manual") or not item["due"] or item["due"] > day)]
-        order = {"low": 0, "normal": 1, "medium": 2}
+                   if item.get("manual") or not item["due"] or item["due"] > day]
+        order = {"low": 0, "normal": 1, "medium": 2, "high": 3}
         movable.sort(key=lambda item: (order.get(item["priority"], 3), item["id"]))
         target_day = date.fromisoformat(day) + timedelta(days=1)
         for item in movable[:len(items) - max_per_day]:
