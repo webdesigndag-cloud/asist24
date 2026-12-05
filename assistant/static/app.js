@@ -322,7 +322,7 @@ function renderSettings() {
     <div class="section-title">Telegram</div>
     <div class="field">
       <label>Токен бота</label>
-      <input id="cfg-tg-token" type="password" value="${esc(cfg.telegram_token || '')}" placeholder="123456:ABC-DEF...">
+      <input id="cfg-tg-token" type="password" placeholder="${cfg.has_telegram ? 'сохранён (оставьте пустым)' : '123456:ABC-DEF...'}">
       <div class="hint">Создайте бота у @BotFather, добавьте его в нужные чаты. Сообщения будут попадать в сводку.</div>
     </div>
     <label class="check"><input type="checkbox" id="cfg-tg-on" ${cfg.telegram_enabled ? 'checked' : ''}> Забирать сообщения из Telegram</label>
@@ -363,13 +363,14 @@ function renderSettings() {
       max_per_day: parseInt($('#cfg-maxday').value, 10) || 4,
       day_start: $('#cfg-daystart').value || '09:00',
       auto_plan: $('#cfg-autoplan').checked,
-      telegram_token: $('#cfg-tg-token').value.trim(),
       telegram_enabled: $('#cfg-tg-on').checked,
     };
     const pwd = $('#cfg-password').value.trim();
     if (pwd) payload.password = pwd;
     const deepseek = $('#cfg-deepseek').value.trim();
     if (deepseek) payload.deepseek_key = deepseek;
+    const tgToken = $('#cfg-tg-token').value.trim();
+    if (tgToken) payload.telegram_token = tgToken;
     const typedToken = $('#cfg-token').value.trim();
     if (typedToken !== getToken()) setToken(typedToken);
     try {
