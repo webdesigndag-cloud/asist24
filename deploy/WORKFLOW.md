@@ -75,3 +75,19 @@ bash deploy/deploy-prod.sh
 
 Можно повесить webhook: GitHub → push в `main` → `curl` на сервер → скрипт
 `deploy/deploy-prod.sh`. Не настроено: сначала нужен доступ к репозиторию.
+
+## GitHub с сервера
+
+Провайдер блокирует исходящий порт 22, поэтому доступ к GitHub идёт по SSH
+через 443. Настройка в `/root/.ssh/config`:
+
+```
+Host github.com
+  HostName ssh.github.com
+  Port 443
+  User git
+  IdentityFile /root/.ssh/github_deploy
+  IdentitiesOnly yes
+```
+
+Ключ `github_deploy` добавлен в репозиторий как deploy key с правом записи.
