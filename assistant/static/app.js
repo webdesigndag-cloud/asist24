@@ -379,6 +379,15 @@ function renderSettings() {
     <div style="height:10px"></div>
     <button class="btn" id="tg-check">Проверить Telegram сейчас</button>
 
+    <div class="section-title">WhatsApp</div>
+    <div class="hint" id="wa-status">проверяю состояние…</div>
+    <div style="height:8px"></div>
+    <label class="check"><input type="checkbox" id="cfg-wa-on" ${cfg.whatsapp_enabled ? 'checked' : ''}> Забирать сообщения из WhatsApp</label>
+    <button class="btn" id="wa-qr">Показать QR для привязки</button>
+    <div class="hint">На телефоне: WhatsApp → Связанные устройства → Подключить устройство → наведите на QR. Сессия сохраняется на сервере.</div>
+    <div style="height:10px"></div>
+    <button class="btn" id="wa-check">Проверить WhatsApp сейчас</button>
+
     <div class="section-title">Вставить сообщение вручную</div>
     <button class="btn" id="paste-btn">Скопированный текст → задача</button>
     <div style="height:10px"></div>
@@ -414,6 +423,7 @@ function renderSettings() {
       day_start: $('#cfg-daystart').value || '09:00',
       auto_plan: $('#cfg-autoplan').checked,
       telegram_enabled: $('#cfg-tg-on').checked,
+      whatsapp_enabled: $('#cfg-wa-on').checked,
     };
     const pwd = $('#cfg-password').value.trim();
     if (pwd) payload.password = pwd;
@@ -452,6 +462,24 @@ function renderSettings() {
     } catch (err) { toast(err.message, true); }
   });
 
+  $('#wa-qr').addEventListener('click', () => {
+    const token = getToken();
+    const suffix = token ? '?token=' + encodeURIComponent(token) : '';
+    window.open('/api/whatsapp/qr' + suffix, '_blank', 'noopener');
+  });
+
+  $('#wa-check').addEventListener('click', async () => {
+    try {
+      const data = await api('/api/whatsapp/poll', { method: 'POST', body: '{}' });
+      STATE.digest = data.digest;
+      persist();
+      toast(`WhatsApp: новых сообщений ${data.stats.added}`);
+      render();
+    } catch (err) { toast(err.message, true); }
+  });
+
+  loadWhatsappStatus();
+
   $('#paste-btn').addEventListener('click', () => openPasteModal());
 
   $('#demo-btn').addEventListener('click', async () => {
@@ -470,6 +498,24 @@ function renderSettings() {
       await STATE.install.userChoice;
       STATE.install = null;
     });
+  }
+}
+
+
+async function loadWhatsappStatus() {
+  const box = document.getElementById('wa-status');
+  if (!box) return;
+  try {
+    const data = await api('/api/whatsapp/status');
+    if (data.connected) {
+      box.textContent = `подключено: ${data.user || 'WhatsApp'}, в очереди ${data.buffered || 0}`;
+    } else if (data.qrAvailable) {
+      box.textContent = 'ожидает привязки — нажмите «Показать QR»';
+    } else {
+      box.textContent = 'не подключено' + (data.lastError ? ` (${data.lastError})` : '');
+    }
+  } catch (err) {
+    box.textContent = 'мост недоступен: ' + err.message;
   }
 }
 

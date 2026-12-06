@@ -60,6 +60,10 @@ DEFAULT_CONFIG = {
     "imap_port": 993,
     "imap_connect_host": "",
     "imap_tls": "ssl",
+    # whatsapp
+    "whatsapp_enabled": False,
+    "whatsapp_url": "http://whatsapp:3001",
+    "whatsapp_last_seq": 0,
     "digest_time": "09:00",
     "last_digest_date": "",
     "deepseek_key": "",
@@ -774,6 +778,53 @@ def telegram_poll(cfg: dict | None = None) -> dict:
     return {"added": added, "analyzed": analyzed, "offset": offset}
 
 
+
+def whatsapp_status(cfg: dict | None = None) -> dict:
+    cfg = cfg or load_config()
+    url = str(cfg.get("whatsapp_url") or "http://whatsapp:3001").rstrip("/")
+    try:
+        with urllib.request.urlopen(url + "/status", timeout=15) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        return {"connected": False, "error": str(exc)}
+
+
+def whatsapp_fetch(cfg: dict) -> dict:
+    """Забирает новые сообщения из моста и складывает в базу."""
+    url = str(cfg.get("whatsapp_url") or "http://whatsapp:3001").rstrip("/")
+    since = int(cfg.get("whatsapp_last_seq") or 0)
+    with urllib.request.urlopen(f"{url}/messages?since={since}", timeout=25) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+
+    conn = db()
+    added = 0
+    max_seq = since
+    for item in payload.get("messages", []):
+        seq = int(item.get("seq") or 0)
+        max_seq = max(max_seq, seq)
+        chat = str(item.get("chat") or "WhatsApp")
+        sender = str(item.get("sender") or chat)
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        ext_id = "wa:" + str(item.get("id") or f"{seq}")
+        cur = conn.execute(
+            """INSERT OR IGNORE INTO messages
+               (source, ext_id, ts, sender, sender_name, subject, body, folder,
+                attachments, analyzed, created_at)
+               VALUES ('whatsapp', ?, ?, ?, ?, ?, ?, 'whatsapp', '', 0, ?)""",
+            (ext_id, item.get("ts") or now_iso(), sender, sender,
+             f"WhatsApp: {chat}", text, now_iso()))
+        added += cur.rowcount
+    conn.commit()
+
+    if max_seq != since:
+        cfg["whatsapp_last_seq"] = max_seq
+        save_config(cfg)
+    analyzed = analyze_pending(limit=20) if added else 0
+    return {"added": added, "analyzed": analyzed, "seq": max_seq}
+
+
 def add_message(payload: dict) -> dict:
     """Ручная вставка сообщения (скопированный текст из любого мессенджера)."""
     body = str(payload.get("body") or "").strip()
@@ -948,6 +999,23 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(safe)
             if path == "/api/digest":
                 return self._json(digest())
+            if path == "/api/whatsapp/status":
+                return self._json(whatsapp_status())
+            if path == "/api/whatsapp/qr":
+                cfg = load_config()
+                url = str(cfg.get("whatsapp_url") or "http://whatsapp:3001").rstrip("/")
+                try:
+                    with urllib.request.urlopen(url + "/qr.png", timeout=20) as response:
+                        data = response.read()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    return self._json({"error": str(exc)}, 502)
             if path == "/api/llm/error":
                 return self._json(dict(analyze_mod.LAST_ERROR))
             if path == "/api/llm/check":
@@ -1023,10 +1091,11 @@ class Handler(BaseHTTPRequestHandler):
                 cfg = load_config()
                 for key in ("login", "password", "sender", "folders", "digest_time",
                             "telegram_token", "day_start", "deepseek_key",
-                            "imap_host", "imap_connect_host", "imap_tls"):
+                            "imap_host", "imap_connect_host", "imap_tls",
+                            "whatsapp_url"):
                     if key in payload and payload[key] is not None:
                         cfg[key] = str(payload[key]).strip()
-                for flag in ("telegram_enabled", "auto_plan"):
+                for flag in ("telegram_enabled", "auto_plan", "whatsapp_enabled"):
                     if flag in payload:
                         cfg[flag] = bool(payload[flag])
                 for number, upper in (("limit", 500), ("max_per_day", 50),
@@ -1105,6 +1174,14 @@ class Handler(BaseHTTPRequestHandler):
                 result = auto_plan(cfg)
                 return self._json({**result, "digest": digest()})
 
+            if path == "/api/whatsapp/poll":
+                cfg = load_config()
+                try:
+                    stats = whatsapp_fetch(cfg)
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"error": f"WhatsApp: {exc}"}, 502)
+                return self._json({"ok": True, "stats": stats, "digest": digest()})
             if path == "/api/telegram/poll":
                 try:
                     stats = telegram_poll(load_config())
@@ -1168,6 +1245,11 @@ def scheduler_loop(stop: threading.Event):
                     telegram_poll(cfg)
                 except Exception as exc:
                     print(f"[telegram] {exc}")
+            if cfg.get("whatsapp_enabled"):
+                try:
+                    whatsapp_fetch(cfg)
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[whatsapp] {exc}")
             target = str(cfg.get("digest_time") or "09:00")
             now = datetime.now()
             today = now.date().isoformat()

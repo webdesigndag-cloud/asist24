@@ -24,6 +24,23 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  whatsapp:
+    build:
+      context: ../whatsapp-bridge
+    restart: unless-stopped
+    environment:
+      DATA_DIR: /data
+      TZ: "${TZ:-Europe/Moscow}"
+    volumes:
+      - ./data/whatsapp:/data
+    expose:
+      - "3001"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
