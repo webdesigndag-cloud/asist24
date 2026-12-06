@@ -540,3 +540,6 @@ textarea {
   text-decoration: underline dotted;
   padding: 2px 4px;
 }
+
+.qr-box { margin: 10px 0 4px; text-align: center; }
+.qr-box img { border-radius: 12px; background: #fff; padding: 8px; width: 260px; height: 260px; }

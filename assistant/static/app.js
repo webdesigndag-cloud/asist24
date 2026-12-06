@@ -384,6 +384,10 @@ function renderSettings() {
     <div style="height:8px"></div>
     <label class="check"><input type="checkbox" id="cfg-wa-on" ${cfg.whatsapp_enabled ? 'checked' : ''}> Забирать сообщения из WhatsApp</label>
     <button class="btn" id="wa-qr">Показать QR для привязки</button>
+    <div class="qr-box" id="wa-qr-box" hidden>
+      <img id="wa-qr-img" alt="QR для привязки WhatsApp" width="260" height="260">
+      <div class="hint">QR обновляется сам. На телефоне: WhatsApp → Связанные устройства → Подключить устройство.</div>
+    </div>
     <div class="hint">На телефоне: WhatsApp → Связанные устройства → Подключить устройство → наведите на QR. Сессия сохраняется на сервере.</div>
     <div style="height:10px"></div>
     <button class="btn" id="wa-check">Проверить WhatsApp сейчас</button>
@@ -463,9 +467,10 @@ function renderSettings() {
   });
 
   $('#wa-qr').addEventListener('click', () => {
-    const token = getToken();
-    const suffix = token ? '?token=' + encodeURIComponent(token) : '';
-    window.open('/api/whatsapp/qr' + suffix, '_blank', 'noopener');
+    const box = document.getElementById('wa-qr-box');
+    if (!box) return;
+    box.hidden = !box.hidden;
+    if (!box.hidden) refreshQr();
   });
 
   $('#wa-check').addEventListener('click', async () => {
@@ -502,6 +507,23 @@ function renderSettings() {
 }
 
 
+
+let qrTimer = null;
+
+function refreshQr() {
+  const img = document.getElementById('wa-qr-img');
+  if (!img) return;
+  const token = getToken();
+  const suffix = token ? '&token=' + encodeURIComponent(token) : '';
+  img.src = `/api/whatsapp/qr?t=${Date.now()}${suffix}`;
+  if (qrTimer) clearInterval(qrTimer);
+  qrTimer = setInterval(() => {
+    const current = document.getElementById('wa-qr-img');
+    if (!current) { clearInterval(qrTimer); qrTimer = null; return; }
+    current.src = `/api/whatsapp/qr?t=${Date.now()}${suffix}`;
+  }, 20000);
+}
+
 async function loadWhatsappStatus() {
   const box = document.getElementById('wa-status');
   if (!box) return;
@@ -509,8 +531,11 @@ async function loadWhatsappStatus() {
     const data = await api('/api/whatsapp/status');
     if (data.connected) {
       box.textContent = `подключено: ${data.user || 'WhatsApp'}, в очереди ${data.buffered || 0}`;
+      const qrBox = document.getElementById('wa-qr-box');
+      if (qrBox) qrBox.hidden = true;
+      if (qrTimer) { clearInterval(qrTimer); qrTimer = null; }
     } else if (data.qrAvailable) {
-      box.textContent = 'ожидает привязки — нажмите «Показать QR»';
+      box.textContent = 'ожидает привязки — нажмите «Показать QR» и отсканируйте телефоном';
     } else {
       box.textContent = 'не подключено' + (data.lastError ? ` (${data.lastError})` : '');
     }
