@@ -66,4 +66,49 @@ export function apply(ctx, config = {}) {
       return data.dialog;
     },
   })));
+
+  ctx.effect(() => ctx.tools.register(defineTool({
+    name: 'get_dialogs',
+    description:
+      'Возвращает уточняющие диалоги: ожидающие ответа (pending) или уже отвеченные ' +
+      '(answered) с текстом ответа. Используй перед созданием задач по заявкам на ' +
+      'ремонт и картриджи: задачу можно создавать только после ответа.',
+    parameters: {
+      status: {
+        type: 'string',
+        enum: ['pending', 'answered'],
+        description: 'Какие диалоги нужны; пусто — все последние',
+      },
+      limit: {
+        type: 'integer',
+        description: 'Сколько диалогов вернуть, по умолчанию 20',
+      },
+    },
+    output: {
+      schema: { type: 'json' },
+      render: (_args, value) => {
+        if (!value || !Array.isArray(value.dialogs)) {
+          return [{ type: 'text', text: 'диалогов нет' }];
+        }
+        if (!value.dialogs.length) return [{ type: 'text', text: 'диалогов нет' }];
+        const lines = value.dialogs.map((item) =>
+          `#${item.dialog_id} [${item.status}] ${item.messenger}/${item.chat_id}: ` +
+          `${item.question}` + (item.answer ? ` → ответ: ${item.answer}` : ''));
+        return [{ type: 'text', text: lines.join('\n') }];
+      },
+    },
+    async execute(args, exec) {
+      const token = process.env[tokenEnv] || process.env.ASSIST_TOKEN || '';
+      if (!token) throw new Error(`не задан токен доступа Asist24 (${tokenEnv})`);
+      const response = await fetch(`${baseUrl}/api/internal/tools/get-dialogs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(args),
+        signal: exec && exec.signal,
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
+      return data;
+    },
+  })));
 }

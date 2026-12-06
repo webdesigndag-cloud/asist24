@@ -934,7 +934,7 @@ def whatsapp_fetch(cfg: dict) -> dict:
         text = str(item.get("text") or "").strip()
         if not text:
             continue
-        ext_id = "wa:" + str(item.get("id") or f"{seq}")
+        ext_id = f"wa:{item.get('chatId')}:{item.get('id')}"
         cur = conn.execute(
             """INSERT OR IGNORE INTO messages
                (source, ext_id, ts, sender, sender_name, subject, body, folder,
@@ -943,6 +943,8 @@ def whatsapp_fetch(cfg: dict) -> dict:
             (ext_id, item.get("ts") or now_iso(), sender, sender,
              f"WhatsApp: {chat}", text, now_iso()))
         added += cur.rowcount
+        if cur.rowcount:
+            _match_dialogs(conn, "whatsapp", item.get("chatId"), text, cur.lastrowid)
     conn.commit()
 
     if max_seq != since:
@@ -1282,8 +1284,6 @@ def telegram_bridge_fetch(cfg: dict) -> dict:
         max_seq = max(max_seq, seq)
         if item.get("is_group"):
             continue
-        if item.get("is_group"):
-            continue
         text = str(item.get("text") or "").strip()
         if not text:
             continue
@@ -1298,6 +1298,8 @@ def telegram_bridge_fetch(cfg: dict) -> dict:
             (ext_id, item.get("ts") or now_iso(), sender, sender,
              f"Telegram: {chat}", text, now_iso()))
         added += cur.rowcount
+        if cur.rowcount:
+            _match_dialogs(conn, "telegram", item.get("chat_id"), text, cur.lastrowid)
     conn.commit()
 
     if max_seq != since:
@@ -1550,10 +1552,15 @@ def expire_dialogs(days: int = 7) -> int:
     return cur.rowcount
 
 
-def dialogs_list(limit: int = 50) -> dict:
+def dialogs_list(limit: int = 50, status: str | None = None) -> dict:
     conn = db()
-    rows = conn.execute(
-        """SELECT * FROM dialogs ORDER BY id DESC LIMIT ?""", (limit,)).fetchall()
+    if status:
+        rows = conn.execute(
+            """SELECT * FROM dialogs WHERE status = ? ORDER BY id DESC LIMIT ?""",
+            (status, limit)).fetchall()
+    else:
+        rows = conn.execute(
+            """SELECT * FROM dialogs ORDER BY id DESC LIMIT ?""", (limit,)).fetchall()
     items = [{
         "id": row["id"],
         "messenger": row["messenger"],
@@ -1636,6 +1643,10 @@ def tool_create_task(payload: dict) -> dict:
             (task_id, step_text[:300], index, now_iso()))
     if msg_id:
         conn.execute("UPDATE messages SET analyzed = 1 WHERE id = ?", (msg_id,))
+    dialog_id = payload.get("dialog_id")
+    if dialog_id:
+        conn.execute(
+            "UPDATE dialogs SET status = 'resolved' WHERE id = ?", (int(dialog_id),))
     conn.execute(
         """INSERT OR IGNORE INTO tool_exports (kind, ref_key, external_id, url, created_at)
            VALUES ('task', ?, ?, '', ?)""",
@@ -1709,6 +1720,55 @@ def maintenance() -> dict:
         print(f"[maintenance] автозакрыто просроченных: {stale}")
     return {"auto_closed": stale, "reminders": reminder}
 
+
+
+def backfill_dialog_answers() -> int:
+    """Закрывает открытые диалоги, если ответ уже пришёл и лежит в базе."""
+    conn = db()
+    rows = conn.execute(
+        "SELECT id, messenger, chat_id, created_at FROM dialogs WHERE status = 'pending'"
+    ).fetchall()
+    matched = 0
+    for dialog in rows:
+        subject = f"WhatsApp: {dialog['chat_id']}" if dialog["messenger"] == "whatsapp" \
+            else None
+        if not subject:
+            continue
+        message = conn.execute(
+            """SELECT id, body FROM messages
+               WHERE source = 'whatsapp' AND subject = ? AND created_at > ?
+               ORDER BY id DESC LIMIT 1""",
+            (subject, dialog["created_at"])).fetchone()
+        if not message:
+            continue
+        conn.execute(
+            """UPDATE dialogs SET answer = ?, answer_msg_id = ?, status = 'answered',
+               answered_at = ? WHERE id = ?""",
+            ((message["body"] or "")[:2000], message["id"], now_iso(), dialog["id"]))
+        matched += 1
+    if matched:
+        conn.commit()
+        print(f"[dialog] добивка ответов: {matched}")
+    return matched
+
+
+def tool_get_dialogs(payload: dict) -> dict:
+    """Отдаёт диалоги агенту: ожидающие ответа или уже отвеченные."""
+    backfill_dialog_answers()
+    status = str(payload.get("status") or "").strip() or None
+    data = dialogs_list(limit=int(payload.get("limit") or 20), status=status)
+    items = [{
+        "dialog_id": item["id"],
+        "messenger": item["messenger"],
+        "chat_id": item["chat_id"],
+        "question": item["question"],
+        "answer": item["answer"],
+        "status": item["status"],
+        "created_at": item["created_at"],
+        "answered_at": item["answered_at"],
+    } for item in data["dialogs"]]
+    print(f"[tool] get_dialogs status={status} -> {len(items)}")
+    return {"dialogs": items, "count": len(items)}
 
 
 def tool_dismiss_message(payload: dict) -> dict:
@@ -2231,6 +2291,15 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"ok": False, "error": f"скрытие: {exc}"}, 502)
                 return self._json({"ok": True, **result})
 
+            if path == "/api/internal/tools/get-dialogs":
+                payload = self._body()
+                try:
+                    result = tool_get_dialogs(payload)
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"диалоги: {exc}"}, 502)
+                return self._json({"ok": True, **result})
+
             if path == "/api/export/push":
                 cfg = load_config()
                 if not (cfg.get("calendar_enabled") or cfg.get("tracker_enabled")):
@@ -2341,6 +2410,10 @@ def scheduler_loop(stop: threading.Event):
                     whatsapp_fetch(cfg)
                 except Exception as exc:  # noqa: BLE001
                     print(f"[whatsapp] {exc}")
+            try:
+                backfill_dialog_answers()
+            except Exception as exc:  # noqa: BLE001
+                print(f"[dialog] {exc}")
             if cfg.get("tracker_token"):
                 try:
                     tracker_sync()
