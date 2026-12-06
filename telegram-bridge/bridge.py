@@ -190,12 +190,26 @@ async def poll_messages() -> None:
                 async for message in client.iter_messages(entity, min_id=chat_last, limit=30):
                     text = (message.raw_text or "").strip()
                     attachments = []
-                    if message.photo or (message.document and str(
-                            getattr(message.document, "mime_type", "") or "").startswith("image/")):
+                    if message.photo or message.document:
                         try:
                             saved = await client.download_media(message, file=str(MEDIA_DIR))
                             if saved:
-                                attachments.append({"filename": Path(saved).name, "mime": "image/jpeg"})
+                                name = Path(saved).name
+                                if message.document and getattr(message.file, "name", None):
+                                    original = str(message.file.name)
+                                    safe = "".join(
+                                        ch if ch.isalnum() or ch in "._- " else "_"
+                                        for ch in original)[:120] or name
+                                    target = MEDIA_DIR / safe
+                                    try:
+                                        Path(saved).replace(target)
+                                        name = safe
+                                    except OSError:
+                                        pass
+                                mime = "image/jpeg"
+                                if message.document:
+                                    mime = str(getattr(message.document, "mime_type", "") or "application/octet-stream")
+                                attachments.append({"filename": name, "mime": mime})
                         except Exception as exc:  # noqa: BLE001
                             print("[tg] фото не скачано:", exc)
                     if not text and not attachments:

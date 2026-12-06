@@ -110,16 +110,17 @@ async function handleMessage(msg) {
 
     let text = extractText(msg.message).trim();
     const attachments = [];
-    const media = msg.message && (msg.message.imageMessage
-      || (msg.message.documentMessage
-          && String(msg.message.documentMessage.mimetype || '').startsWith('image/')));
+    const media = msg.message && (msg.message.imageMessage || msg.message.documentMessage);
     if (media) {
       try {
         const buffer = await downloadMediaMessage(msg, 'buffer', {},
           { logger, reuploadRequest: state.sock.updateMediaMessage });
-        const filename = `${key.id || Date.now()}.jpg`;
+        const doc = msg.message.documentMessage;
+        const original = doc && doc.fileName ? String(doc.fileName) : '';
+        const safe = original.replace(/[\\/:*?"<>|]+/g, '_').slice(0, 120);
+        const filename = safe || `${key.id || Date.now()}.jpg`;
         fs.writeFileSync(path.join(MEDIA_DIR, filename), buffer);
-        attachments.push({ filename, mime: 'image/jpeg' });
+        attachments.push({ filename, mime: (doc && doc.mimetype) || 'application/octet-stream' });
       } catch (error) {
         console.error('медиа не скачано:', error.message);
       }

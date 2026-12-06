@@ -443,9 +443,12 @@ def _import_bridge_media(conn, msg_id: int, source: str, item: dict, cfg: dict) 
     ocr = (row["text"] if row else "") or ""
     ocr = ocr.strip()
     if ocr:
+        first = str((attachments[0] or {}).get("filename") or "").lower()
+        is_image = first.endswith((".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"))
+        label = "Фото, распознано" if is_image else "Документ, текст"
         conn.execute(
             "UPDATE messages SET body = body || ? WHERE id = ?",
-            ("\n\n[Фото, распознано]: " + ocr[:1500], msg_id))
+            (f"\n\n[{label}]: " + ocr[:2000], msg_id))
         conn.commit()
     return ocr
 
