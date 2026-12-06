@@ -47,7 +47,7 @@ state = {
     "qr_png": None,
     "qr_url": None,
     "needs_password": False,
-    "last_id": 0,
+    "last_ids": {},
     "seq": 0,
     "messages": [],
     "last_error": None,
@@ -67,7 +67,7 @@ def load_buffer() -> None:
         data = json.loads(BUFFER_FILE.read_text(encoding="utf-8"))
         state["messages"] = data.get("messages", [])[-MAX_MESSAGES:]
         state["seq"] = int(data.get("seq", len(state["messages"])))
-        state["last_id"] = int(data.get("last_id", 0))
+        state["last_ids"] = {int(k): int(v) for k, v in (data.get("last_ids") or {}).items()}
     except Exception as exc:  # noqa: BLE001
         print("не удалось прочитать буфер:", exc)
 
@@ -76,7 +76,7 @@ def save_buffer() -> None:
     try:
         BUFFER_FILE.write_text(json.dumps({
             "seq": state["seq"],
-            "last_id": state["last_id"],
+            "last_ids": state["last_ids"],
             "messages": state["messages"][-MAX_MESSAGES:],
         }, ensure_ascii=False), encoding="utf-8")
     except Exception as exc:  # noqa: BLE001
@@ -158,14 +158,14 @@ async def poll_messages() -> None:
             if not client or not await client.is_user_authorized():
                 await asyncio.sleep(10)
                 continue
-            if state["last_id"] == 0:
-                dialogs = await client.get_dialogs(limit=30)
-                newest = 0
+            if not state["last_ids"]:
+                dialogs = await client.get_dialogs(limit=50)
                 for dialog in dialogs:
                     async for message in client.iter_messages(dialog.entity, limit=1):
-                        newest = max(newest, message.id)
-                state["last_id"] = newest
+                        state["last_ids"][dialog.entity.id] = max(
+                            state["last_ids"].get(dialog.entity.id, 0), message.id)
                 save_buffer()
+                print(f"[tg] стартовые позиции по {len(state['last_ids'])} чатам")
                 await asyncio.sleep(5)
                 continue
 
@@ -177,7 +177,8 @@ async def poll_messages() -> None:
                 is_group = bool(getattr(entity, "megagroup", False)
                                 or getattr(entity, "broadcast", False)
                                 or type(entity).__name__ in ("Chat", "Channel"))
-                async for message in client.iter_messages(entity, min_id=state["last_id"], limit=30):
+                chat_last = state["last_ids"].get(entity.id, 0)
+                async for message in client.iter_messages(entity, min_id=chat_last, limit=30):
                     text = (message.raw_text or "").strip()
                     if not text or (message.out and not INCLUDE_OUT):
                         continue
@@ -197,10 +198,9 @@ async def poll_messages() -> None:
                         "text": text[:4000],
                         "ts": message.date.isoformat(),
                     })
-                    state["last_id"] = max(state["last_id"], message.id)
+                    state["last_ids"][entity.id] = max(chat_last, message.id)
 
-            print(f"[tg] цикл: диалогов={len(dialogs)}, новых={len(collected)}, "
-                  f"last_id={state['last_id']}")
+            print(f"[tg] цикл: диалогов={len(dialogs)}, новых={len(collected)}")
             if collected:
                 collected.sort(key=lambda item: item["ts"])
                 for item in collected:
