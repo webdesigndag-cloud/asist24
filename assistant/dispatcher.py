@@ -1,29 +1,27 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""dispatcher.py — интеграция с внешним диспетчером заявок.
+"""dispatcher.py — интеграция с диспетчером заявок (DispatchService).
 
-Диспетчер будет перенесён на другой сервер/домен, поэтому адрес, путь, способ
-авторизации и имена полей задаются в настройках Asist24, а не в коде.
+Контракт взят из проекта Dispetcher:
+  POST /api/auth/login            {username, password} -> {token}
+  GET  /api/reference/departments -> [{id, name, ...}]
+  GET  /api/reference/printers    -> [{id, modelName, room, departmentId, ...}]
+  GET  /api/reference/cartridges  -> реестр моделей картриджей
+  POST /api/cartridge-requests    {departmentId, room, printerId, cartridgeModelId, issueType, priority, description}
+  POST /api/repair-requests       {departmentId, room, equipmentId?, equipmentTitle?, equipmentCategory, requestType, priority, faultDescription}
+
+Картридж обязан быть из реестра — создать новый нельзя.
 """
 
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.request
 
-DEFAULT_PATH = "/api/tickets"
-DEFAULT_FIELDS = {
-    "external_id": "external_id",
-    "title": "title",
-    "description": "description",
-    "type": "type",
-    "priority": "priority",
-    "due_date": "due_date",
-    "location": "location",
-    "contact": "contact",
-    "source": "source",
-}
+DEFAULT_TIMEOUT = 30
+REFS_TTL = 3600
 
 
 class DispatcherError(RuntimeError):
@@ -34,7 +32,7 @@ def _base(cfg: dict) -> str:
     return str(cfg.get("dispatcher_url") or "").strip().rstrip("/")
 
 
-def ready(cfg: dict) -> tuple[bool, str]:
+def enabled(cfg: dict) -> tuple[bool, str]:
     if not cfg.get("dispatcher_enabled"):
         return False, "синхронизация с диспетчером выключена"
     if not _base(cfg):
@@ -42,90 +40,229 @@ def ready(cfg: dict) -> tuple[bool, str]:
     return True, ""
 
 
-def _headers(cfg: dict) -> dict:
-    headers = {"Content-Type": "application/json", "User-Agent": "Asist24/1.0"}
-    token = str(cfg.get("dispatcher_token") or "").strip()
+def _request(cfg: dict, method: str, path: str, payload: dict | None = None,
+             token: str | None = None, form: tuple | None = None) -> dict:
+    url = _base(cfg) + path
+    headers = {"Accept": "application/json", "User-Agent": "Asist24/1.0"}
+    data = None
+    if form is not None:
+        filename, content, mime = form
+        boundary = "----Asist24Form"
+        data = b"".join([
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"photo\"; "
+            f"filename=\"{filename}\"\r\nContent-Type: {mime}\r\n\r\n".encode(),
+            content,
+            f"\r\n--{boundary}--\r\n".encode(),
+        ])
+        headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
+    elif payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
     if token:
-        header = str(cfg.get("dispatcher_auth_header") or "Authorization").strip()
-        scheme = str(cfg.get("dispatcher_auth_scheme") or "Bearer").strip()
-        headers[header] = f"{scheme} {token}".strip()
-    return headers
+        headers["Authorization"] = f"Bearer {token}"
 
-
-def _field_map(cfg: dict) -> dict:
-    mapping = dict(DEFAULT_FIELDS)
-    raw = str(cfg.get("dispatcher_field_map") or "").strip()
-    if raw:
-        try:
-            custom = json.loads(raw)
-            if isinstance(custom, dict):
-                mapping.update({k: str(v) for k, v in custom.items() if v})
-        except json.JSONDecodeError:
-            pass
-    return mapping
-
-
-def build_payload(cfg: dict, ticket: dict) -> dict:
-    mapping = _field_map(cfg)
-    payload = {}
-    for key, target in mapping.items():
-        value = ticket.get(key)
-        if value in (None, ""):
-            continue
-        payload[target] = value
-    extra = ticket.get("extra")
-    if isinstance(extra, dict):
-        payload.update(extra)
-    return payload
-
-
-def create_ticket(cfg: dict, ticket: dict) -> dict:
-    """Отправляет заявку в диспетчер. Возвращает {id, url, raw}."""
-    ok, reason = ready(cfg)
-    if not ok:
-        raise DispatcherError(reason)
-
-    url = _base(cfg) + str(cfg.get("dispatcher_path") or DEFAULT_PATH)
-    method = str(cfg.get("dispatcher_method") or "POST").upper()
-    payload = build_payload(cfg, ticket)
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    request = urllib.request.Request(url, data=body, headers=_headers(cfg), method=method)
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=int(cfg.get("dispatcher_timeout") or 30)) as response:
+        with urllib.request.urlopen(request, timeout=DEFAULT_TIMEOUT) as response:
             raw = response.read().decode("utf-8", "replace")
-            status = response.status
+            return json.loads(raw) if raw.strip() else {}
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace")[:400]
         raise DispatcherError(f"HTTP {exc.code}: {detail}") from exc
     except urllib.error.URLError as exc:
         raise DispatcherError(f"сеть недоступна: {exc.reason}") from exc
 
-    ticket_id = ""
-    ticket_url = ""
+
+def login(cfg: dict) -> str:
+    """Логин по логину/паролю, токен кешируется в настройках."""
+    cached = str(cfg.get("dispatcher_token") or "").strip()
+    if cached:
+        return cached
+    username = str(cfg.get("dispatcher_login") or "").strip()
+    password = str(cfg.get("dispatcher_password") or "").strip()
+    if not username or not password:
+        raise DispatcherError("не заданы логин и пароль диспетчера")
+    data = _request(cfg, "POST", "/api/auth/login",
+                    {"username": username, "password": password})
+    token = str(data.get("token") or "")
+    if not token:
+        raise DispatcherError(f"вход не выполнен: {data.get('message') or data}")
+    return token
+
+
+def _api(cfg: dict, method: str, path: str, payload: dict | None = None) -> dict:
+    token = login(cfg)
     try:
-        data = json.loads(raw) if raw.strip() else {}
-        if isinstance(data, dict):
-            ticket_id = str(data.get("id") or data.get("number") or data.get("ticket_id")
-                            or data.get("key") or "")[:80]
-            ticket_url = str(data.get("url") or data.get("link") or "")[:300]
-    except json.JSONDecodeError:
-        pass
-    print(f"[dispatcher] заявка отправлена status={status} id={ticket_id or '—'}")
-    return {"id": ticket_id, "url": ticket_url, "status": status, "raw": raw[:300]}
+        return _request(cfg, method, path, payload, token=token)
+    except DispatcherError as exc:
+        if "HTTP 401" in str(exc) and cfg.get("dispatcher_login"):
+            # токен мог истечь — входим заново
+            data = _request(cfg, "POST", "/api/auth/login",
+                            {"username": cfg.get("dispatcher_login"),
+                             "password": cfg.get("dispatcher_password")})
+            token = str(data.get("token") or "")
+            return _request(cfg, method, path, payload, token=token)
+        raise
+
+
+def references(cfg: dict, force: bool = False) -> dict:
+    """Реестры: отделы, техника, модели картриджей (кеш на час)."""
+    cached = cfg.get("dispatcher_refs") or {}
+    stamp = float(cfg.get("dispatcher_refs_at") or 0)
+    if not force and cached and time.time() - stamp < REFS_TTL:
+        return cached
+
+    refs = {}
+    for key, path in (("departments", "/api/reference/departments"),
+                      ("printers", "/api/reference/printers"),
+                      ("cartridges", "/api/reference/cartridges"),
+                      ("equipment", "/api/reference/equipment")):
+        try:
+            data = _api(cfg, "GET", path)
+            refs[key] = data.get("data") or data.get("Data") or data
+        except DispatcherError as exc:
+            print(f"[dispatcher] реестр {key}: {exc}")
+            refs[key] = cached.get(key, [])
+    return refs
+
+
+def _norm(value: str) -> str:
+    return "".join(ch for ch in str(value or "").lower() if ch.isalnum())
+
+
+def match_cartridge(cfg: dict, model: str) -> dict | None:
+    """Ищет модель картриджа в реестре (точное или частичное совпадение)."""
+    if not model:
+        return None
+    needle = _norm(model)
+    best = None
+    for item in references(cfg).get("cartridges", []):
+        name = str(item.get("modelName") or item.get("name") or item.get("model") or "")
+        hay = _norm(name)
+        if not hay:
+            continue
+        if hay == needle:
+            return item
+        if needle in hay or hay in needle:
+            best = best or item
+    return best
+
+
+def match_printer(cfg: dict, model: str, room: str | None = None,
+                  department_id: int | None = None) -> dict | None:
+    needle = _norm(model)
+    for item in references(cfg).get("printers", []):
+        name = _norm(item.get("modelName") or item.get("model") or "")
+        item_room = _norm(item.get("room") or "")
+        if department_id and item.get("departmentId") not in (None, department_id):
+            continue
+        model_ok = (needle in name or name in needle) if needle else True
+        room_ok = (item_room == _norm(room)) if room else True
+        if model_ok and room_ok:
+            return item
+    return None
+
+
+def _department_id(cfg: dict, explicit: int | None) -> int:
+    if explicit:
+        return int(explicit)
+    configured = cfg.get("dispatcher_department_id")
+    if configured:
+        return int(configured)
+    refs = references(cfg).get("departments", [])
+    if len(refs) == 1:
+        return int(refs[0]["id"])
+    raise DispatcherError(
+        "не задан отдел диспетчера: укажите dispatcher_department_id или название")
+
+
+def find_department(cfg: dict, name: str | None) -> int | None:
+    if not name:
+        return None
+    needle = _norm(name)
+    for item in references(cfg).get("departments", []):
+        if _norm(item.get("name")) == needle:
+            return int(item["id"])
+    for item in references(cfg).get("departments", []):
+        if needle and needle in _norm(item.get("name")):
+            return int(item["id"])
+    return None
+
+
+def create_cartridge_request(cfg: dict, *, room: str, model: str,
+                             description: str, priority: str = "normal",
+                             issue_type: int = 0, department: str | None = None,
+                             printer: str | None = None) -> dict:
+    cartridge = match_cartridge(cfg, model)
+    if not cartridge:
+        raise DispatcherError(
+            f"модель «{model}» не найдена в реестре картриджей — выберите из реестра")
+    dept_id = find_department(cfg, department) or _department_id(cfg, None)
+    equipment = match_printer(cfg, printer or "", room, dept_id)
+    payload = {
+        "departmentId": dept_id,
+        "room": room or "—",
+        "printerId": int(equipment["id"]) if equipment else 0,
+        "cartridgeModelId": int(cartridge["id"]),
+        "issueType": int(issue_type),
+        "priority": _priority(priority),
+        "description": description[:500],
+    }
+    if not equipment:
+        raise DispatcherError(
+            "принтер не найден в реестре подразделения — уточните модель/кабинет")
+    data = _api(cfg, "POST", "/api/cartridge-requests", payload)
+    result = _created(data, "cartridge")
+    result["url"] = f"{_base(cfg)}/CartridgeRequests/Details/{result['id']}"
+    return result
+
+
+def create_repair_request(cfg: dict, *, room: str, description: str,
+                          equipment_title: str = "", priority: str = "normal",
+                          equipment_id: int | None = None,
+                          department: str | None = None,
+                          request_type: int = 0, category: int = 0) -> dict:
+    dept_id = find_department(cfg, department) or _department_id(cfg, None)
+    payload = {
+        "departmentId": dept_id,
+        "room": room or "—",
+        "equipmentId": int(equipment_id) if equipment_id else None,
+        "equipmentTitle": (equipment_title or "")[:200] or None,
+        "equipmentCategory": int(category),
+        "requestType": int(request_type),
+        "priority": _priority(priority),
+        "faultDescription": description[:1000],
+    }
+    data = _api(cfg, "POST", "/api/repair-requests", payload)
+    result = _created(data, "repair")
+    result["url"] = f"{_base(cfg)}/RepairRequests/Details/{result['id']}"
+    return result
+
+
+def _priority(value: str) -> int:
+    return {"low": 0, "normal": 1, "high": 2, "critical": 3}.get(str(value).lower(), 1)
+
+
+def _created(data: dict, kind: str) -> dict:
+    payload = data.get("data") or data.get("Data") or {}
+    number = payload.get("requestNumber") or payload.get("number")
+    request_id = payload.get("id")
+    if data.get("success") is False:
+        raise DispatcherError(str(data.get("message") or "диспетчер отклонил заявку"))
+    print(f"[dispatcher] заявка {kind} создана: {number or request_id}")
+    return {"id": str(request_id or ""), "number": str(number or ""),
+            "url": "", "raw": data}
 
 
 def ping(cfg: dict) -> dict:
-    ok, reason = ready(cfg)
+    ok, reason = enabled(cfg)
     if not ok:
         return {"ok": False, "error": reason}
-    url = _base(cfg) + str(cfg.get("dispatcher_health_path") or "/health")
-    request = urllib.request.Request(url, headers=_headers(cfg), method="GET")
     try:
-        with urllib.request.urlopen(request, timeout=15) as response:
-            return {"ok": True, "status": response.status,
-                    "body": response.read().decode("utf-8", "replace")[:200]}
-    except urllib.error.HTTPError as exc:
-        return {"ok": False, "status": exc.code,
-                "error": exc.read().decode("utf-8", "replace")[:200]}
-    except Exception as exc:  # noqa: BLE001
+        login(cfg)
+        refs = references(cfg, force=True)
+        return {"ok": True, "departments": len(refs.get("departments", [])),
+                "printers": len(refs.get("printers", [])),
+                "cartridges": len(refs.get("cartridges", []))}
+    except DispatcherError as exc:
         return {"ok": False, "error": str(exc)}

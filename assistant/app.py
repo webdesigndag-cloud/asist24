@@ -96,6 +96,12 @@ DEFAULT_CONFIG = {
     "dispatcher_timeout": 30,
     "dispatcher_field_map": "",
     "dispatcher_last_error": "",
+    "dispatcher_login": "",
+    "dispatcher_password": "",
+    "dispatcher_department_id": 0,
+    "dispatcher_department": "",
+    "dispatcher_refs": {},
+    "dispatcher_refs_at": 0,
     "last_export_error": "",
     "export_since": "",
     "digest_time": "09:00",
@@ -1717,18 +1723,48 @@ def tool_analyze_heuristic(payload: dict) -> dict:
 
 
 
-def tool_create_dispatch_ticket(payload: dict) -> dict:
-    """Создаёт заявку на ремонт/замену картриджа во внешнем диспетчере."""
+
+def _short_attachment_link(att_id: int, ttl: int = 7 * 86400) -> str:
+    """Короткая подписанная ссылка вида /a/<code> для описания заявки."""
+    import base64
     cfg = load_config()
-    ok, reason = dispatcher.ready(cfg)
+    key = str(cfg.get("token") or "asist24").encode("utf-8")
+    exp = int(time.time()) + ttl
+    sig = hmac.new(key, f"{att_id}:{exp}".encode("utf-8"), hashlib.sha256).hexdigest()[:12]
+    raw = f"{att_id}:{exp}:{sig}".encode("utf-8")
+    code = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    base = str(cfg.get("public_url") or "https://asist24.ru").rstrip("/")
+    return f"{base}/a/{code}"
+
+
+def _decode_short_link(code: str) -> int | None:
+    import base64
+    try:
+        padding = "=" * (-len(code) % 4)
+        raw = base64.urlsafe_b64decode(code + padding).decode("utf-8")
+        att_id, exp, sig = raw.split(":")
+        att_id, exp = int(att_id), int(exp)
+    except Exception:  # noqa: BLE001
+        return None
+    if exp < int(time.time()):
+        return None
+    cfg = load_config()
+    key = str(cfg.get("token") or "asist24").encode("utf-8")
+    expected = hmac.new(key, f"{att_id}:{exp}".encode("utf-8"), hashlib.sha256).hexdigest()[:12]
+    if not hmac.compare_digest(expected, sig):
+        return None
+    return att_id
+
+
+def tool_create_dispatch_ticket(payload: dict) -> dict:
+    """Создаёт заявку в диспетчере: картридж — строго из реестра, ремонт — из техники."""
+    cfg = load_config()
+    ok, reason = dispatcher.enabled(cfg)
     if not ok:
         raise ValueError(reason)
 
-    title = str(payload.get("title") or payload.get("summary") or "").strip()
-    if not title:
-        raise ValueError("title обязателен")
     ticket_type = str(payload.get("type") or "repair").strip().lower()
-    if ticket_type not in ("repair", "cartridge", "other"):
+    if ticket_type not in ("cartridge", "repair", "other"):
         ticket_type = "repair"
 
     ref = _export_ref(payload)
@@ -1738,42 +1774,52 @@ def tool_create_dispatch_ticket(payload: dict) -> dict:
         (ref,)).fetchone()
     if existing:
         print(f"[tool] create_dispatch_ticket ref={ref} -> {existing['external_id']} (повтор)")
-        return {"ticket_id": existing["external_id"], "url": existing["url"], "duplicate": True}
+        return {"ticket_id": existing["external_id"], "url": existing["url"],
+                "duplicate": True}
 
-    ticket = {
-        "external_id": f"asist24:{ref}",
-        "title": title[:200],
-        "description": str(payload.get("description") or "")[:4000],
-        "type": ticket_type,
-        "priority": str(payload.get("priority") or "normal"),
-        "due_date": payload.get("due_date") or None,
-        "location": str(payload.get("location") or "")[:200],
-        "contact": str(payload.get("contact") or "")[:200],
-        "source": str(payload.get("source") or "asist24"),
-        "extra": payload.get("extra") if isinstance(payload.get("extra"), dict) else None,
-    }
+    room = str(payload.get("location") or payload.get("room") or "").strip()
+    model = str(payload.get("model") or payload.get("cartridge_model") or "").strip()
+    printer = str(payload.get("printer") or "").strip()
+    department = str(payload.get("department") or cfg.get("dispatcher_department") or "").strip()
+    priority = str(payload.get("priority") or "normal")
+
+    description = str(payload.get("description") or "").strip()
+    conversation = str(payload.get("conversation") or "").strip()
+    if conversation:
+        description = (description + "\n\nПереписка:\n" + conversation).strip()
+
+    files = []
+    for row in _payload_attachments(payload):
+        files.append(f"{row['filename']}: {_short_attachment_link(int(row['id']))}")
+    if files:
+        description = (description + "\n\nФайлы:\n" + "\n".join(files)).strip()
+
     try:
-        result = dispatcher.create_ticket(cfg, ticket)
+        if ticket_type == "cartridge":
+            result = dispatcher.create_cartridge_request(
+                cfg, room=room or "—", model=model, description=description,
+                priority=priority, department=department, printer=printer)
+        else:
+            result = dispatcher.create_repair_request(
+                cfg, room=room or "—", description=description,
+                equipment_title=model or payload.get("title") or "",
+                priority=priority, department=department)
     except dispatcher.DispatcherError as exc:
         cfg["dispatcher_last_error"] = str(exc)[:300]
         save_config(cfg)
-        raise RuntimeError(str(exc)) from exc
+        raise ValueError(str(exc)) from exc
 
     conn.execute(
         """INSERT OR IGNORE INTO tool_exports (kind, ref_key, external_id, url, created_at)
            VALUES ('dispatcher', ?, ?, ?, ?)""",
-        (ref, result.get("id") or "", result.get("url") or "", now_iso()))
-    task_id = payload.get("task_id")
-    if task_id:
-        conn.execute(
-            "UPDATE tasks SET tracker_key = COALESCE(tracker_key, ?) WHERE id = ?",
-            (f"disp:{result.get('id')}" if result.get("id") else None, task_id))
+        (ref, result.get("number") or result.get("id") or "", "", now_iso()))
     conn.commit()
     cfg["dispatcher_last_error"] = ""
     save_config(cfg)
-    print(f"[tool] create_dispatch_ticket ref={ref} type={ticket_type} id={result.get('id')}")
-    return {"ticket_id": result.get("id"), "url": result.get("url"),
-            "status": result.get("status"), "duplicate": False}
+    print(f"[tool] create_dispatch_ticket ref={ref} type={ticket_type} "
+          f"-> {result.get('number') or result.get('id')}")
+    return {"ticket_id": result.get("number") or result.get("id"),
+            "url": result.get("url") or "", "duplicate": False}
 
 
 def tool_create_task(payload: dict) -> dict:
@@ -2202,6 +2248,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = unquote(urlparse(self.path).path)
         try:
+            if path.startswith("/a/"):
+                code = path[3:].strip("/")
+                att_id = _decode_short_link(code)
+                if not att_id:
+                    return self._json({"error": "ссылка недействительна"}, 404)
+                self.send_response(302)
+                self.send_header("Location", _attachment_url(att_id))
+                self.end_headers()
+                return
             if not self._require_auth(path):
                 return
             if path == "/api/state":

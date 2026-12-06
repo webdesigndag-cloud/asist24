@@ -482,15 +482,20 @@ function renderSettings() {
     <div class="field">
       <label>Адрес диспетчера</label>
       <input id="cfg-disp-url" value="${esc(cfg.dispatcher_url || '')}" placeholder="https://dispatcher.example.ru">
-      <div class="hint">После переноса на другой сервер просто замените адрес и путь.</div>
+      <div class="hint">После переноса на другой сервер замените адрес — код менять не нужно.</div>
     </div>
     <div class="field">
-      <label>Токен доступа</label>
-      <input id="cfg-disp-token" type="password" placeholder="${cfg.dispatcher_token ? 'сохранён (оставьте пустым)' : 'токен диспетчера'}">
+      <label>Логин диспетчера</label>
+      <input id="cfg-disp-login" value="${esc(cfg.dispatcher_login || '')}" placeholder="user@corp.local">
     </div>
     <div class="field">
-      <label>Путь создания заявки</label>
-      <input id="cfg-disp-path" value="${esc(cfg.dispatcher_path || '/api/tickets')}" placeholder="/api/tickets">
+      <label>Пароль диспетчера</label>
+      <input id="cfg-disp-pass" type="password" placeholder="${cfg.dispatcher_login ? 'сохранён (оставьте пустым)' : 'пароль'}">
+    </div>
+    <div class="field">
+      <label>Отдел по умолчанию (ID)</label>
+      <input id="cfg-disp-dept" value="${esc(cfg.dispatcher_department_id || '')}" placeholder="например, 3">
+      <div class="hint">Картридж выбирается из реестра диспетчера; если модели нет — заявка не создаётся.</div>
     </div>
     <div class="hint" id="disp-status">проверяю…</div>
 
@@ -570,10 +575,11 @@ function renderSettings() {
       tracker_cloud: $('#cfg-trk-cloud').checked,
       dispatcher_enabled: $('#cfg-disp-on').checked,
       dispatcher_url: $('#cfg-disp-url').value.trim(),
-      dispatcher_path: $('#cfg-disp-path').value.trim() || '/api/tickets',
+      dispatcher_login: $('#cfg-disp-login').value.trim(),
+      dispatcher_department_id: parseInt($('#cfg-disp-dept').value, 10) || 0,
     };
-    const dispToken = $('#cfg-disp-token').value.trim();
-    if (dispToken) payload.dispatcher_token = dispToken;
+    const dispPass = $('#cfg-disp-pass').value.trim();
+    if (dispPass) payload.dispatcher_password = dispPass;
     const pwd = $('#cfg-password').value.trim();
     if (pwd) payload.password = pwd;
     const deepseek = $('#cfg-deepseek').value.trim();

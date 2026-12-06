@@ -21,23 +21,31 @@ export function apply(ctx, config = {}) {
       'заявок. Идемпотентно по ref/msg_id/task_id: повтор не создаёт дубликат. ' +
       'Используй для заявок на ремонт компьютеров, принтеров, МФУ и картриджей.',
     parameters: {
-      title: { type: 'string', required: true, description: 'Кратко: что сломано или что нужно' },
-      description: { type: 'string', description: 'Детали заявки: симптомы, кабинет, модель' },
       type: {
         type: 'string',
-        enum: ['repair', 'cartridge', 'other'],
-        description: 'Тип заявки: ремонт, картридж или другое',
+        enum: ['cartridge', 'repair', 'other'],
+        description: 'Тип заявки: картридж или ремонт',
       },
+      title: { type: 'string', description: 'Кратко: что сломано (для ремонта)' },
+      model: {
+        type: 'string',
+        description: 'Модель картриджа (например CF283A) или модели техники — для выбора из реестра',
+      },
+      printer: { type: 'string', description: 'Модель принтера/МФУ из реестра, если известна' },
+      description: { type: 'string', description: 'Детали: симптомы, кабинет, что нужно' },
+      conversation: {
+        type: 'string',
+        description: 'Переписка по заявке (последние сообщения диалога) — уйдёт в описание',
+      },
+      location: { type: 'string', description: 'Кабинет/офис' },
+      department: { type: 'string', description: 'Название отдела из реестра диспетчера' },
       priority: {
         type: 'string',
         enum: ['low', 'normal', 'high', 'critical'],
         description: 'Приоритет',
       },
-      due_date: { type: 'string', description: 'Желаемая дата YYYY-MM-DD' },
-      location: { type: 'string', description: 'Кабинет/офис' },
-      contact: { type: 'string', description: 'Контакт заявителя' },
       task_id: { type: 'integer', description: 'ID задачи в базе Asist24' },
-      msg_id: { type: 'integer', description: 'ID исходного сообщения' },
+      msg_id: { type: 'integer', description: 'ID исходного сообщения (для файлов)' },
       ref: { type: 'string', description: 'Свой ключ идемпотентности' },
     },
     output: {
