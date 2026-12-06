@@ -45,7 +45,8 @@ function loadMessages() {
   try {
     if (fs.existsSync(MESSAGES_FILE)) {
       const raw = JSON.parse(fs.readFileSync(MESSAGES_FILE, 'utf8'));
-      state.messages = Array.isArray(raw.messages) ? raw.messages.slice(-MAX_MESSAGES) : [];
+      const loaded = Array.isArray(raw.messages) ? raw.messages.slice(-MAX_MESSAGES) : [];
+      state.messages = loaded.filter((item) => !item.isGroup);
       state.seq = Number(raw.seq || state.messages.length);
     }
   } catch (error) {
