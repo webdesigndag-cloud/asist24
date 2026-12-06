@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Инструменты Telegram",
+    "description": "Читает новые сообщения Telegram и отправляет ответы через MTProto-мост Asist24.",
+    "detail": "docs/DETAIL.md"
+  }
+}

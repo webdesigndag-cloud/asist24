@@ -1228,6 +1228,81 @@ def telegram_bridge_fetch(cfg: dict) -> dict:
     return {"added": added, "analyzed": analyzed, "seq": max_seq}
 
 
+
+def tool_fetch_telegram_messages(payload: dict) -> dict:
+    """Забирает новые сообщения из Telegram-моста; анализ не запускает."""
+    cfg = load_config()
+    url = str(cfg.get("telegram_bridge_url") or "http://telegram:3002").rstrip("/")
+    since_raw = payload.get("since")
+    since = int(cfg.get("telegram_last_seq") or 0) if since_raw in (None, "") else int(since_raw)
+
+    with urllib.request.urlopen(f"{url}/messages?since={since}", timeout=30) as response:
+        data = json.loads(response.read().decode("utf-8"))
+
+    conn = db()
+    letters = []
+    max_seq = since
+    for item in data.get("messages", []):
+        seq = int(item.get("seq") or 0)
+        max_seq = max(max_seq, seq)
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        ext_id = f"tg:{item.get('chat_id')}:{item.get('id')}"
+        chat = str(item.get("chat") or "Telegram")
+        sender = str(item.get("sender") or chat)
+        cur = conn.execute(
+            """INSERT OR IGNORE INTO messages
+               (source, ext_id, ts, sender, sender_name, subject, body, folder,
+                attachments, analyzed, created_at)
+               VALUES ('telegram', ?, ?, ?, ?, ?, ?, 'telegram', '', 0, ?)""",
+            (ext_id, item.get("ts") or now_iso(), sender, sender,
+             f"Telegram: {chat}", text, now_iso()))
+        if cur.rowcount:
+            letters.append({
+                "id": cur.lastrowid,
+                "chat": chat,
+                "chat_id": item.get("chat_id"),
+                "sender": sender,
+                "text": text[:1000],
+                "date": item.get("ts"),
+            })
+    conn.commit()
+
+    if max_seq != int(cfg.get("telegram_last_seq") or 0):
+        cfg["telegram_last_seq"] = max_seq
+        save_config(cfg)
+    print(f"[tool] fetch_telegram_messages since={since} new={len(letters)}")
+    return {
+        "new": len(letters),
+        "messages": letters,
+        "note": "Анализ не выполнялся: сообщения только сохранены.",
+    }
+
+
+def tool_send_telegram_message(payload: dict) -> dict:
+    """Отправляет сообщение в Telegram через мост."""
+    cfg = load_config()
+    url = str(cfg.get("telegram_bridge_url") or "http://telegram:3002").rstrip("/")
+    chat_id = payload.get("chat_id")
+    text = str(payload.get("text") or "").strip()
+    if chat_id in (None, ""):
+        raise ValueError("chat_id обязателен")
+    if not text:
+        raise ValueError("text обязателен")
+
+    body = json.dumps({"chat_id": int(chat_id), "text": text}).encode("utf-8")
+    request = urllib.request.Request(
+        url + "/send", data=body, method="POST",
+        headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=40) as response:
+        result = json.loads(response.read().decode("utf-8"))
+    if not result.get("ok"):
+        raise RuntimeError(result.get("error") or "Telegram не принял сообщение")
+    print(f"[tool] send_telegram_message chat={chat_id} id={result.get('id')}")
+    return {"ok": True, "message_id": result.get("id"), "chat_id": chat_id}
+
+
 def add_message(payload: dict) -> dict:
     """Ручная вставка сообщения (скопированный текст из любого мессенджера)."""
     body = str(payload.get("body") or "").strip()
@@ -1633,6 +1708,26 @@ class Handler(BaseHTTPRequestHandler):
                     traceback.print_exc()
                     return self._json({"ok": False, "error": f"почта: {exc}"}, 502)
                 return self._json({"ok": True, **result})
+            if path == "/api/internal/tools/fetch-telegram-messages":
+                payload = self._body()
+                try:
+                    result = tool_fetch_telegram_messages(payload)
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"Telegram: {exc}"}, 502)
+                return self._json({"ok": True, **result})
+
+            if path == "/api/internal/tools/send-telegram-message":
+                payload = self._body()
+                try:
+                    result = tool_send_telegram_message(payload)
+                except ValueError as exc:
+                    return self._json({"ok": False, "error": str(exc)}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"Telegram: {exc}"}, 502)
+                return self._json({"ok": True, "result": result})
+
             if path == "/api/export/push":
                 cfg = load_config()
                 if not (cfg.get("calendar_enabled") or cfg.get("tracker_enabled")):

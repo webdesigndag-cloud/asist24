@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Telegram tools",
+    "description": "Reads new Telegram messages and sends replies through the Asist24 MTProto bridge.",
+    "detail": "docs/DETAIL.md"
+  }
+}
