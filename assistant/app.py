@@ -273,6 +273,7 @@ def init_db() -> None:
         "cal_href": "TEXT",
         "tracker_key": "TEXT",
         "exported_at": "TEXT",
+        "source": "TEXT DEFAULT 'mail'",
     })
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_tasks_date ON tasks(planned_date, done)")
