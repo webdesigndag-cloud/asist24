@@ -1,0 +1,6 @@
+- insert:
+    - id: asist24-create-tracker-issue
+      name: '@asist24/dsh-tool-create-tracker-issue'
+      config:
+        baseUrl: 'https://asist24.ru'
+        tokenEnv: 'ASSIST_TOKEN'

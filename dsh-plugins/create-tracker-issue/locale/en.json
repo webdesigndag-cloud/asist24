@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Create Tracker issue",
+    "description": "Creates an idempotent issue in Yandex Tracker through Asist24 and returns its key and URL.",
+    "detail": "docs/DETAIL.md"
+  }
+}
