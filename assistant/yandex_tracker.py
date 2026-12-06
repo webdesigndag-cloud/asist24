@@ -74,7 +74,17 @@ def create_issue(token: str, org_id: str, queue: str, summary: str,
     if deadline:
         payload["deadline"] = deadline
     if priority in ("low", "normal", "high", "critical"):
-        mapping = {"low": "minor", "normal": "normal", "high": "major", "critical": "critical"}
+        # в организациях набор приоритетов свой; эти есть в стандартном
+        mapping = {"low": "minor", "normal": "normal",
+                   "high": "important", "critical": "critical"}
         payload["priority"] = mapping.get(priority, "normal")
-    data = _request(token, org_id, "POST", "/issues", payload, cloud=cloud)
+    try:
+        data = _request(token, org_id, "POST", "/issues", payload, cloud=cloud)
+    except TrackerError as exc:
+        # приоритет может отсутствовать в организации — повторяем без него
+        if "priority" in str(exc) and "priority" in payload:
+            payload.pop("priority", None)
+            data = _request(token, org_id, "POST", "/issues", payload, cloud=cloud)
+        else:
+            raise
     return {"key": data.get("key"), "id": data.get("id"), "url": f"https://tracker.yandex.ru/{data.get('key')}"}
