@@ -386,6 +386,21 @@ function renderSettings() {
     <div style="height:10px"></div>
     <button class="btn" id="tg-check">Проверить Telegram сейчас</button>
 
+    <div class="section-title">Telegram (ваш аккаунт)</div>
+    <div class="hint" id="tg-status">проверяю…</div>
+    <button class="btn" id="tg-qr">Показать QR входа</button>
+    <div class="qr-box" id="tg-qr-box" hidden>
+      <img id="tg-qr-img" alt="QR входа в Telegram" width="260" height="260">
+      <div class="hint">На телефоне: Telegram → Настройки → Устройства → Подключить устройство.</div>
+    </div>
+    <div class="field" id="tg-pass-field" hidden>
+      <label>Пароль 2FA</label>
+      <input id="tg-pass" type="password" placeholder="облачный пароль Telegram">
+    </div>
+    <button class="btn" id="tg-pass-send" hidden>Отправить пароль</button>
+    <div style="height:10px"></div>
+    <button class="btn" id="tg-check">Проверить Telegram сейчас</button>
+
     <div class="section-title">WhatsApp</div>
     <div class="hint" id="wa-status">проверяю состояние…</div>
     <div style="height:8px"></div>
@@ -533,6 +548,37 @@ function renderSettings() {
   });
 
   loadWhatsappStatus();
+  $('#tg-qr').addEventListener('click', () => {
+    const box = document.getElementById('tg-qr-box');
+    if (!box) return;
+    box.hidden = !box.hidden;
+    if (!box.hidden) refreshTelegramQr();
+  });
+
+  $('#tg-pass-send').addEventListener('click', async () => {
+    const value = document.getElementById('tg-pass').value.trim();
+    if (!value) return toast('Введите пароль 2FA', true);
+    try {
+      const result = await api('/api/telegram/password', {
+        method: 'POST', body: JSON.stringify({ password: value }),
+      });
+      if (result.ok) { toast('Вход выполнен'); loadTelegramStatus(); }
+      else toast('Ошибка: ' + (result.error || 'не принят'), true);
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $('#tg-check').addEventListener('click', async () => {
+    try {
+      const data = await api('/api/telegram/bridge-poll', { method: 'POST', body: '{}' });
+      STATE.digest = data.digest;
+      persist();
+      toast(`Telegram: новых сообщений ${data.stats.added}`);
+      render();
+    } catch (err) { toast(err.message, true); }
+  });
+
+  loadTelegramStatus();
+
   $('#export-push').addEventListener('click', async () => {
     try {
       const data = await api('/api/export/push', { method: 'POST', body: '{}' });
@@ -613,6 +659,50 @@ async function loadExportStatus() {
     }
   } catch (err) {
     if (calBox) calBox.textContent = 'не удалось проверить: ' + err.message;
+  }
+}
+
+
+let tgQrTimer = null;
+
+function refreshTelegramQr() {
+  const img = document.getElementById('tg-qr-img');
+  if (!img) return;
+  const token = getToken();
+  const suffix = token ? '&token=' + encodeURIComponent(token) : '';
+  img.src = `/api/telegram/qr?t=${Date.now()}${suffix}`;
+  if (tgQrTimer) clearInterval(tgQrTimer);
+  tgQrTimer = setInterval(() => {
+    const current = document.getElementById('tg-qr-img');
+    if (!current) { clearInterval(tgQrTimer); tgQrTimer = null; return; }
+    current.src = `/api/telegram/qr?t=${Date.now()}${suffix}`;
+  }, 20000);
+}
+
+async function loadTelegramStatus() {
+  const box = document.getElementById('tg-status');
+  if (!box) return;
+  try {
+    const data = await api('/api/telegram/status');
+    if (data.authorized) {
+      const me = data.me || {};
+      box.textContent = `подключено: ${me.name || me.username || 'аккаунт'}, в очереди ${data.buffered || 0}`;
+      const qrBox = document.getElementById('tg-qr-box');
+      if (qrBox) qrBox.hidden = true;
+      if (tgQrTimer) { clearInterval(tgQrTimer); tgQrTimer = null; }
+      document.getElementById('tg-pass-field').hidden = true;
+      document.getElementById('tg-pass-send').hidden = true;
+    } else if (data.needsPassword) {
+      box.textContent = 'требуется пароль 2FA — введите ниже';
+      document.getElementById('tg-pass-field').hidden = false;
+      document.getElementById('tg-pass-send').hidden = false;
+    } else if (data.qrAvailable) {
+      box.textContent = 'ожидает входа — нажмите «Показать QR входа»';
+    } else {
+      box.textContent = 'не подключено' + (data.error || data.lastError ? ` (${data.error || data.lastError})` : '');
+    }
+  } catch (err) {
+    box.textContent = 'мост недоступен: ' + err.message;
   }
 }
 

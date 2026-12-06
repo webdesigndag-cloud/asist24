@@ -41,6 +41,25 @@ services:
         max-size: "10m"
         max-file: "2"
 
+  telegram:
+    build:
+      context: ../telegram-bridge
+    restart: unless-stopped
+    environment:
+      TG_API_ID: "${TG_API_ID:-}"
+      TG_API_HASH: "${TG_API_HASH:-}"
+      DATA_DIR: /data
+      TZ: "${TZ:-Europe/Moscow}"
+    volumes:
+      - ./data/telegram:/data
+    expose:
+      - "3002"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped

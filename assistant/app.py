@@ -67,6 +67,9 @@ DEFAULT_CONFIG = {
     "whatsapp_enabled": False,
     "whatsapp_url": "http://whatsapp:3001",
     "whatsapp_last_seq": 0,
+    # telegram через аккаунт (MTProto-мост)
+    "telegram_bridge_url": "http://telegram:3002",
+    "telegram_last_seq": 0,
     # выгрузка в Яндекс
     "calendar_enabled": False,
     "calendar_login": "",
@@ -1177,6 +1180,54 @@ def tool_fetch_emails(payload: dict) -> dict:
     }
 
 
+
+def telegram_bridge_status() -> dict:
+    cfg = load_config()
+    url = str(cfg.get("telegram_bridge_url") or "http://telegram:3002").rstrip("/")
+    try:
+        with urllib.request.urlopen(url + "/status", timeout=15) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        return {"authorized": False, "error": str(exc)}
+
+
+def telegram_bridge_fetch(cfg: dict) -> dict:
+    """Забирает новые сообщения из MTProto-моста и сохраняет их."""
+    url = str(cfg.get("telegram_bridge_url") or "http://telegram:3002").rstrip("/")
+    since = int(cfg.get("telegram_last_seq") or 0)
+    with urllib.request.urlopen(f"{url}/messages?since={since}", timeout=30) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+
+    conn = db()
+    added = 0
+    max_seq = since
+    for item in payload.get("messages", []):
+        seq = int(item.get("seq") or 0)
+        max_seq = max(max_seq, seq)
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        ext_id = f"tg:{item.get('chat_id')}:{item.get('id')}"
+        chat = str(item.get("chat") or "Telegram")
+        sender = str(item.get("sender") or chat)
+        cur = conn.execute(
+            """INSERT OR IGNORE INTO messages
+               (source, ext_id, ts, sender, sender_name, subject, body, folder,
+                attachments, analyzed, created_at)
+               VALUES ('telegram', ?, ?, ?, ?, ?, ?, 'telegram', '', 0, ?)""",
+            (ext_id, item.get("ts") or now_iso(), sender, sender,
+             f"Telegram: {chat}", text, now_iso()))
+        added += cur.rowcount
+    conn.commit()
+
+    if max_seq != since:
+        cfg["telegram_last_seq"] = max_seq
+        save_config(cfg)
+    analyzed = analyze_pending(limit=20) if added else 0
+    print(f"[tg] bridge new={added} analyzed={analyzed}")
+    return {"added": added, "analyzed": analyzed, "seq": max_seq}
+
+
 def add_message(payload: dict) -> dict:
     """Ручная вставка сообщения (скопированный текст из любого мессенджера)."""
     body = str(payload.get("body") or "").strip()
@@ -1371,6 +1422,23 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"error": str(exc)}, 502)
             if path == "/api/export/status":
                 return self._json(export_status())
+            if path == "/api/telegram/status":
+                return self._json(telegram_bridge_status())
+            if path == "/api/telegram/qr":
+                cfg = load_config()
+                url = str(cfg.get("telegram_bridge_url") or "http://telegram:3002").rstrip("/")
+                try:
+                    with urllib.request.urlopen(url + "/qr.png", timeout=20) as response:
+                        data = response.read()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    return self._json({"error": str(exc)}, 502)
             if path == "/api/llm/error":
                 return self._json(dict(analyze_mod.LAST_ERROR))
             if path == "/api/llm/check":
@@ -1571,6 +1639,29 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"error": "Выгрузка отключена в настройках"}, 400)
                 return self._json({"ok": True, "result": export_pending(cfg, limit=50),
                                    "status": export_status()})
+            if path == "/api/telegram/bridge-poll":
+                cfg = load_config()
+                try:
+                    stats = telegram_bridge_fetch(cfg)
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"error": f"Telegram: {exc}"}, 502)
+                return self._json({"ok": True, "stats": stats, "digest": digest()})
+
+            if path == "/api/telegram/password":
+                payload = self._body()
+                cfg = load_config()
+                url = str(cfg.get("telegram_bridge_url") or "http://telegram:3002").rstrip("/")
+                body = json.dumps({"password": str(payload.get("password") or "")}).encode()
+                request = urllib.request.Request(
+                    url + "/password", data=body, method="POST",
+                    headers={"Content-Type": "application/json"})
+                try:
+                    with urllib.request.urlopen(request, timeout=60) as response:
+                        data = json.loads(response.read().decode("utf-8"))
+                except Exception as exc:  # noqa: BLE001
+                    return self._json({"error": f"Telegram: {exc}"}, 502)
+                return self._json(data)
             if path == "/api/whatsapp/poll":
                 cfg = load_config()
                 try:
@@ -1642,6 +1733,11 @@ def scheduler_loop(stop: threading.Event):
                     telegram_poll(cfg)
                 except Exception as exc:
                     print(f"[telegram] {exc}")
+            if cfg.get("telegram_enabled") and not cfg.get("telegram_token"):
+                try:
+                    telegram_bridge_fetch(cfg)
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[tg] bridge: {exc}")
             if cfg.get("whatsapp_enabled"):
                 try:
                     whatsapp_fetch(cfg)
