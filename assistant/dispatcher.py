@@ -22,6 +22,22 @@ import urllib.request
 
 DEFAULT_TIMEOUT = 30
 REFS_TTL = 3600
+_TOKEN_CACHE: dict = {}
+
+
+def cached_token(cfg: dict) -> str:
+    key = (str(cfg.get("dispatcher_url") or "").rstrip("/"),
+           str(cfg.get("dispatcher_login") or ""))
+    item = _TOKEN_CACHE.get(key)
+    if item and item[1] > time.time():
+        return item[0]
+    return ""
+
+
+def store_token(cfg: dict, token: str) -> None:
+    key = (str(cfg.get("dispatcher_url") or "").rstrip("/"),
+           str(cfg.get("dispatcher_login") or ""))
+    _TOKEN_CACHE[key] = (token, time.time() + 3300)
 
 
 class DispatcherError(RuntimeError):
@@ -78,6 +94,9 @@ def login(cfg: dict) -> str:
     cached = str(cfg.get("dispatcher_token") or "").strip()
     if cached:
         return cached
+    memory = cached_token(cfg)
+    if memory:
+        return memory
     username = str(cfg.get("dispatcher_login") or "").strip()
     password = str(cfg.get("dispatcher_password") or "").strip()
     if not username or not password:
@@ -87,6 +106,7 @@ def login(cfg: dict) -> str:
     token = str(data.get("token") or "")
     if not token:
         raise DispatcherError(f"вход не выполнен: {data.get('message') or data}")
+    store_token(cfg, token)
     return token
 
 
