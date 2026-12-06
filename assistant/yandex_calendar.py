@@ -173,9 +173,18 @@ def _escape(text: str) -> str:
         .replace(",", "\\,").replace("\n", "\\n")
 
 
+def _local_tz():
+    """Москва без перехода на летнее время; zoneinfo может отсутствовать в slim-образе."""
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo("Europe/Moscow")
+    except Exception:  # noqa: BLE001
+        return timezone(timedelta(hours=3))
+
+
 def _utc(moment: datetime) -> str:
     if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
+        moment = moment.replace(tzinfo=_local_tz())
     return moment.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
