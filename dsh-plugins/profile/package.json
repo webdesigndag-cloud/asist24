@@ -1,0 +1,28 @@
+{
+  "name": "dsh-profile-asist24",
+  "private": true,
+  "dependencies": {
+    "@asist24/dsh-tool-analyze-heuristic": "link:/opt/asist24-plugins/analyze-heuristic",
+    "@asist24/dsh-tool-create-calendar-event": "link:/opt/asist24-plugins/create-calendar-event",
+    "@asist24/dsh-tool-create-tracker-issue": "link:/opt/asist24-plugins/create-tracker-issue",
+    "@asist24/dsh-tool-fetch-emails": "link:/opt/asist24-plugins/fetch-emails",
+    "@asist24/dsh-tool-send-clarification": "link:/opt/asist24-plugins/send-clarification",
+    "@asist24/dsh-tools-telegram": "link:/opt/asist24-plugins/telegram-tools",
+    "@asist24/dsh-tools-whatsapp": "link:/opt/asist24-plugins/whatsapp-tools"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-headless",
+        "@asist24/dsh-tool-create-tracker-issue",
+        "@asist24/dsh-tool-create-calendar-event",
+        "@asist24/dsh-tool-fetch-emails",
+        "@asist24/dsh-tools-telegram",
+        "@asist24/dsh-tools-whatsapp",
+        "@asist24/dsh-tool-send-clarification",
+        "@asist24/dsh-tool-analyze-heuristic"
+      ]
+    }
+  }
+}
