@@ -1562,8 +1562,9 @@ def tool_create_task(payload: dict) -> dict:
         if not step_text:
             continue
         conn.execute(
-            """INSERT INTO task_steps (task_id, text, done, position)
-               VALUES (?, ?, 0, ?)""", (task_id, step_text[:300], index))
+            """INSERT INTO task_steps (task_id, text, done, ord, created_at)
+               VALUES (?, ?, 0, ?, ?)""",
+            (task_id, step_text[:300], index, now_iso()))
     if msg_id:
         conn.execute("UPDATE messages SET analyzed = 1 WHERE id = ?", (msg_id,))
     conn.execute(
