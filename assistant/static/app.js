@@ -477,6 +477,23 @@ function renderSettings() {
     <div style="height:10px"></div>
     <button class="btn" id="wa-check">Проверить WhatsApp сейчас</button>
 
+    <div class="section-title">Диспетчер заявок</div>
+    <label class="check"><input type="checkbox" id="cfg-disp-on" ${cfg.dispatcher_enabled ? 'checked' : ''}> Отправлять заявки на ремонт и картриджи в диспетчер</label>
+    <div class="field">
+      <label>Адрес диспетчера</label>
+      <input id="cfg-disp-url" value="${esc(cfg.dispatcher_url || '')}" placeholder="https://dispatcher.example.ru">
+      <div class="hint">После переноса на другой сервер просто замените адрес и путь.</div>
+    </div>
+    <div class="field">
+      <label>Токен доступа</label>
+      <input id="cfg-disp-token" type="password" placeholder="${cfg.dispatcher_token ? 'сохранён (оставьте пустым)' : 'токен диспетчера'}">
+    </div>
+    <div class="field">
+      <label>Путь создания заявки</label>
+      <input id="cfg-disp-path" value="${esc(cfg.dispatcher_path || '/api/tickets')}" placeholder="/api/tickets">
+    </div>
+    <div class="hint" id="disp-status">проверяю…</div>
+
     <div class="section-title">Яндекс.Календарь</div>
     <label class="check"><input type="checkbox" id="cfg-cal-on" ${cfg.calendar_enabled ? 'checked' : ''}> Выгружать задачи в календарь</label>
     <div class="field">
@@ -551,7 +568,12 @@ function renderSettings() {
       tracker_org_id: $('#cfg-trk-org').value.trim(),
       tracker_queue: $('#cfg-trk-queue').value.trim(),
       tracker_cloud: $('#cfg-trk-cloud').checked,
+      dispatcher_enabled: $('#cfg-disp-on').checked,
+      dispatcher_url: $('#cfg-disp-url').value.trim(),
+      dispatcher_path: $('#cfg-disp-path').value.trim() || '/api/tickets',
     };
+    const dispToken = $('#cfg-disp-token').value.trim();
+    if (dispToken) payload.dispatcher_token = dispToken;
     const pwd = $('#cfg-password').value.trim();
     if (pwd) payload.password = pwd;
     const deepseek = $('#cfg-deepseek').value.trim();
@@ -641,6 +663,7 @@ function renderSettings() {
   });
 
   loadTelegramStatus();
+  loadDispatcherStatus();
 
   $('#export-push').addEventListener('click', async () => {
     try {
@@ -742,8 +765,24 @@ function refreshTelegramQr() {
   }, 20000);
 }
 
-async function loadTelegramStatus() {
-  const box = document.getElementById('tg-status');
+async function loadDispatcherStatus() {
+  const box = document.getElementById('disp-status');
+  if (!box) return;
+  try {
+    const data = await api('/api/dispatcher/status');
+    if (!data.enabled) {
+      box.textContent = 'синхронизация выключена';
+    } else if (data.check && data.check.ok) {
+      box.textContent = `связь есть · ${data.url} (${data.check.status})`;
+    } else {
+      box.textContent = `нет связи: ${(data.check && data.check.error) || data.last_error || 'ошибка'}`;
+    }
+  } catch (err) {
+    box.textContent = 'статус недоступен: ' + err.message;
+  }
+}
+
+async function loadTelegramStatus() {  const box = document.getElementById('tg-status');
   if (!box) return;
   try {
     const data = await api('/api/telegram/status');

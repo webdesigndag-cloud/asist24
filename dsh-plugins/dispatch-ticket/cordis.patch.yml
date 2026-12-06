@@ -1,0 +1,6 @@
+- insert:
+    - id: asist24-create-dispatch-ticket
+      name: '@asist24/dsh-tool-create-dispatch-ticket'
+      config:
+        baseUrl: 'https://asist24.ru'
+        tokenEnv: 'ASSIST_TOKEN'

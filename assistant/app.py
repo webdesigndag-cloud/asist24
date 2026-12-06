@@ -48,6 +48,7 @@ sys.path.insert(0, str(ROOT))
 import mail_fetch as mf  # noqa: E402
 import analyze as analyze_mod
 import extract
+import dispatcher
 import yandex_calendar
 import yandex_tracker
 from analyze import analyze_message, ping as llm_ping, provider_status  # noqa: E402
@@ -83,6 +84,18 @@ DEFAULT_CONFIG = {
     "tracker_cloud": False,
     "tracker_assignee": "",
     "public_url": "https://asist24.ru",
+    # диспетчер заявок (адрес/токен задаются после переноса)
+    "dispatcher_enabled": False,
+    "dispatcher_url": "",
+    "dispatcher_token": "",
+    "dispatcher_path": "/api/tickets",
+    "dispatcher_method": "POST",
+    "dispatcher_auth_header": "Authorization",
+    "dispatcher_auth_scheme": "Bearer",
+    "dispatcher_health_path": "/health",
+    "dispatcher_timeout": 30,
+    "dispatcher_field_map": "",
+    "dispatcher_last_error": "",
     "last_export_error": "",
     "export_since": "",
     "digest_time": "09:00",
@@ -1703,6 +1716,66 @@ def tool_analyze_heuristic(payload: dict) -> dict:
 
 
 
+
+def tool_create_dispatch_ticket(payload: dict) -> dict:
+    """Создаёт заявку на ремонт/замену картриджа во внешнем диспетчере."""
+    cfg = load_config()
+    ok, reason = dispatcher.ready(cfg)
+    if not ok:
+        raise ValueError(reason)
+
+    title = str(payload.get("title") or payload.get("summary") or "").strip()
+    if not title:
+        raise ValueError("title обязателен")
+    ticket_type = str(payload.get("type") or "repair").strip().lower()
+    if ticket_type not in ("repair", "cartridge", "other"):
+        ticket_type = "repair"
+
+    ref = _export_ref(payload)
+    conn = db()
+    existing = conn.execute(
+        "SELECT external_id, url FROM tool_exports WHERE kind = 'dispatcher' AND ref_key = ?",
+        (ref,)).fetchone()
+    if existing:
+        print(f"[tool] create_dispatch_ticket ref={ref} -> {existing['external_id']} (повтор)")
+        return {"ticket_id": existing["external_id"], "url": existing["url"], "duplicate": True}
+
+    ticket = {
+        "external_id": f"asist24:{ref}",
+        "title": title[:200],
+        "description": str(payload.get("description") or "")[:4000],
+        "type": ticket_type,
+        "priority": str(payload.get("priority") or "normal"),
+        "due_date": payload.get("due_date") or None,
+        "location": str(payload.get("location") or "")[:200],
+        "contact": str(payload.get("contact") or "")[:200],
+        "source": str(payload.get("source") or "asist24"),
+        "extra": payload.get("extra") if isinstance(payload.get("extra"), dict) else None,
+    }
+    try:
+        result = dispatcher.create_ticket(cfg, ticket)
+    except dispatcher.DispatcherError as exc:
+        cfg["dispatcher_last_error"] = str(exc)[:300]
+        save_config(cfg)
+        raise RuntimeError(str(exc)) from exc
+
+    conn.execute(
+        """INSERT OR IGNORE INTO tool_exports (kind, ref_key, external_id, url, created_at)
+           VALUES ('dispatcher', ?, ?, ?, ?)""",
+        (ref, result.get("id") or "", result.get("url") or "", now_iso()))
+    task_id = payload.get("task_id")
+    if task_id:
+        conn.execute(
+            "UPDATE tasks SET tracker_key = COALESCE(tracker_key, ?) WHERE id = ?",
+            (f"disp:{result.get('id')}" if result.get("id") else None, task_id))
+    conn.commit()
+    cfg["dispatcher_last_error"] = ""
+    save_config(cfg)
+    print(f"[tool] create_dispatch_ticket ref={ref} type={ticket_type} id={result.get('id')}")
+    return {"ticket_id": result.get("id"), "url": result.get("url"),
+            "status": result.get("status"), "duplicate": False}
+
+
 def tool_create_task(payload: dict) -> dict:
     """Создаёт задачу в базе Asist24 (её видит PWA и Android)."""
     text_value = str(payload.get("text") or "").strip()
@@ -2144,6 +2217,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(safe)
             if path == "/api/digest":
                 return self._json(digest())
+            if path == "/api/dispatcher/status":
+                cfg = load_config()
+                return self._json({"enabled": bool(cfg.get("dispatcher_enabled")),
+                                   "url": cfg.get("dispatcher_url") or "",
+                                   "last_error": cfg.get("dispatcher_last_error") or "",
+                                   "check": dispatcher.ping(cfg)})
+
             if path == "/api/dialogs":
                 return self._json(dialogs_list())
             if path == "/api/whatsapp/status":
@@ -2469,6 +2549,17 @@ class Handler(BaseHTTPRequestHandler):
                     traceback.print_exc()
                     return self._json({"ok": False, "error": f"диалоги: {exc}"}, 502)
                 return self._json({"ok": True, **result})
+
+            if path == "/api/internal/tools/create-dispatch-ticket":
+                payload = self._body()
+                try:
+                    result = tool_create_dispatch_ticket(payload)
+                except ValueError as exc:
+                    return self._json({"ok": False, "error": str(exc)}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"диспетчер: {exc}"}, 502)
+                return self._json({"ok": True, "ticket": result})
 
             if path == "/api/export/push":
                 cfg = load_config()

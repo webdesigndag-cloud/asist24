@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Create dispatch ticket",
+    "description": "Sends a repair or cartridge request to the external dispatcher system.",
+    "detail": "docs/DETAIL.md"
+  }
+}
