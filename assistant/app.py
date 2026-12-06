@@ -1668,6 +1668,39 @@ def tool_create_task(payload: dict) -> dict:
 
     ref = _export_ref(payload)
     conn = db()
+
+    # Склейка: если в этом же диалоге уже есть открытая задача — дополняем её этапом,
+    # а не создаём новую (защита от дробления разговора на мелкие задачи).
+    if bool(payload.get("merge", True)) and msg_id:
+        thread_row = conn.execute(
+            "SELECT thread_key FROM messages WHERE id = ?", (int(msg_id),)).fetchone()
+        thread_key = (thread_row["thread_key"] if thread_row else "") or ""
+        if thread_key:
+            sibling = conn.execute(
+                """SELECT t.id, t.planned_date FROM tasks t JOIN messages m ON m.id = t.msg_id
+                   WHERE m.thread_key = ? AND t.done = 0
+                     AND t.created_at >= datetime('now', '-1 day')
+                   ORDER BY t.id DESC LIMIT 1""", (thread_key,)).fetchone()
+            if sibling:
+                task_id = int(sibling["id"])
+                count = conn.execute(
+                    "SELECT COUNT(*) FROM task_steps WHERE task_id = ?", (task_id,)).fetchone()[0]
+                if count < 8:
+                    conn.execute(
+                        """INSERT INTO task_steps (task_id, text, done, ord, created_at)
+                           VALUES (?, ?, 0, ?, ?)""",
+                        (task_id, text_value[:300], count, now_iso()))
+                if planned:
+                    conn.execute(
+                        """UPDATE tasks SET planned_date =
+                             CASE WHEN planned_date IS NULL OR planned_date > ? THEN ?
+                                  ELSE planned_date END
+                           WHERE id = ?""", (planned, planned, task_id))
+                conn.execute("UPDATE messages SET analyzed = 1 WHERE id = ?", (int(msg_id),))
+                conn.commit()
+                print(f"[tool] create_task ref={ref} -> #{task_id} (склеено с диалогом)")
+                return {"task_id": task_id, "duplicate": False, "merged": True}
+
     existing = conn.execute(
         "SELECT id FROM tool_exports WHERE kind = 'task' AND ref_key = ?", (ref,)).fetchone()
     if existing:
