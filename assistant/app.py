@@ -1007,7 +1007,8 @@ def _export_ref(payload: dict) -> str:
     if msg_id:
         return f"msg:{msg_id}"
     raw = "|".join(str(payload.get(key) or "") for key in
-                   ("queue", "summary", "deadline", "description"))
+                   ("queue", "summary", "deadline", "description",
+                    "start", "duration_min"))
     return "hash:" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
@@ -1051,6 +1052,63 @@ def tool_create_tracker_issue(payload: dict) -> dict:
     conn.commit()
     print(f"[tool] create_tracker_issue ref={ref} queue={queue} -> {issue['key']}")
     return issue
+
+
+
+def tool_create_calendar_event(payload: dict) -> dict:
+    """Идемпотентно создаёт событие в Яндекс.Календаре."""
+    cfg = load_config()
+    summary = str(payload.get("summary") or "").strip()
+    if not summary:
+        raise ValueError("summary обязателен")
+    start_raw = str(payload.get("start") or "").strip()
+    if not start_raw:
+        raise ValueError("start обязателен (например 2026-12-28T10:00)")
+    try:
+        moment = datetime.fromisoformat(start_raw.replace("Z", ""))
+    except ValueError as exc:
+        raise ValueError(f"неверный формат start: {start_raw}") from exc
+    duration = max(5, min(480, int(payload.get("duration_min") or 60)))
+
+    ref = _export_ref(payload)
+    conn = db()
+    existing = conn.execute(
+        "SELECT external_id, url FROM tool_exports WHERE kind = 'calendar' AND ref_key = ?",
+        (ref,)).fetchone()
+    if existing:
+        print(f"[tool] create_calendar_event ref={ref} -> {existing['external_id']} (повтор)")
+        return {"uid": existing["external_id"], "href": existing["url"], "duplicate": True}
+
+    login = str(cfg.get("calendar_login") or cfg.get("login") or "").strip()
+    password = str(cfg.get("calendar_password") or "").strip()
+    if not login or not password:
+        raise ValueError("не заданы логин и пароль приложения «Календарь»")
+
+    client = yandex_calendar.Client(login, password)
+    href = str(payload.get("calendar_href") or cfg.get("calendar_href") or "").strip()
+    if not href:
+        calendars = client.calendars()
+        if not calendars:
+            raise ValueError("в аккаунте нет доступных календарей")
+        href = calendars[0]["href"]
+        cfg["calendar_href"] = href
+
+    uid = client.create_event(href, summary, str(payload.get("description") or ""),
+                              moment, duration)
+    event_href = href
+    conn.execute(
+        """INSERT OR IGNORE INTO tool_exports
+           (kind, ref_key, external_id, url, created_at)
+           VALUES ('calendar', ?, ?, ?, ?)""",
+        (ref, uid, event_href, now_iso()))
+    task_id = payload.get("task_id")
+    if task_id:
+        conn.execute("UPDATE tasks SET cal_uid = ?, cal_href = ?, exported_at = ? WHERE id = ?",
+                     (uid, event_href, now_iso(), task_id))
+    conn.commit()
+    save_config(cfg)
+    print(f"[tool] create_calendar_event ref={ref} start={start_raw} -> {uid}")
+    return {"uid": uid, "href": event_href, "duplicate": False}
 
 
 def add_message(payload: dict) -> dict:
@@ -1421,6 +1479,16 @@ class Handler(BaseHTTPRequestHandler):
                     traceback.print_exc()
                     return self._json({"ok": False, "error": f"трекер: {exc}"}, 502)
                 return self._json({"ok": True, "issue": result})
+            if path == "/api/internal/tools/create-calendar-event":
+                payload = self._body()
+                try:
+                    result = tool_create_calendar_event(payload)
+                except ValueError as exc:
+                    return self._json({"ok": False, "error": str(exc)}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"календарь: {exc}"}, 502)
+                return self._json({"ok": True, "event": result})
             if path == "/api/export/push":
                 cfg = load_config()
                 if not (cfg.get("calendar_enabled") or cfg.get("tracker_enabled")):
