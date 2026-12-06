@@ -46,6 +46,8 @@ sys.path.insert(0, str(ROOT))
 import mail_fetch as mf  # noqa: E402
 import analyze as analyze_mod
 import extract
+import yandex_calendar
+import yandex_tracker
 from analyze import analyze_message, ping as llm_ping, provider_status  # noqa: E402
 
 PRIORITY_ORDER = {"high": 0, "medium": 1, "normal": 2, "low": 3}
@@ -64,6 +66,17 @@ DEFAULT_CONFIG = {
     "whatsapp_enabled": False,
     "whatsapp_url": "http://whatsapp:3001",
     "whatsapp_last_seq": 0,
+    # выгрузка в Яндекс
+    "calendar_enabled": False,
+    "calendar_login": "",
+    "calendar_password": "",
+    "calendar_href": "",
+    "tracker_enabled": False,
+    "tracker_token": "",
+    "tracker_org_id": "",
+    "tracker_queue": "",
+    "tracker_cloud": False,
+    "last_export_error": "",
     "digest_time": "09:00",
     "last_digest_date": "",
     "deepseek_key": "",
@@ -228,6 +241,10 @@ def init_db() -> None:
         "shifted": "INTEGER DEFAULT 0",
         "shift_reason": "TEXT",
         "manual": "INTEGER DEFAULT 0",
+        "cal_uid": "TEXT",
+        "cal_href": "TEXT",
+        "tracker_key": "TEXT",
+        "exported_at": "TEXT",
     })
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_tasks_date ON tasks(planned_date, done)")
@@ -474,6 +491,11 @@ def refresh(cfg: dict) -> dict:
     with _lock:
         stats = collect_mail(cfg)
         stats["analyzed"] = analyze_pending()
+        try:
+            if cfg.get("calendar_enabled") or cfg.get("tracker_enabled"):
+                stats["export"] = export_pending(cfg)
+        except Exception:
+            traceback.print_exc()
         if cfg.get("auto_plan", True):
             try:
                 stats["auto_plan"] = auto_plan(cfg)
@@ -825,6 +847,134 @@ def whatsapp_fetch(cfg: dict) -> dict:
     return {"added": added, "analyzed": analyzed, "seq": max_seq}
 
 
+
+# --------------------------------------------------------------------------
+# выгрузка в Яндекс.Календарь и Яндекс.Трекер
+# --------------------------------------------------------------------------
+def _calendar_client(cfg: dict):
+    login = str(cfg.get("calendar_login") or cfg.get("login") or "").strip()
+    password = str(cfg.get("calendar_password") or "").strip()
+    if not login or not password:
+        raise RuntimeError("не заданы логин и пароль приложения для календаря")
+    return yandex_calendar.Client(login, password)
+
+
+def _tracker_params(cfg: dict):
+    token = str(cfg.get("tracker_token") or "").strip()
+    org_id = str(cfg.get("tracker_org_id") or "").strip()
+    queue = str(cfg.get("tracker_queue") or "").strip()
+    if not token or not queue:
+        raise RuntimeError("не заданы токен Трекера и очередь")
+    return token, org_id, queue, bool(cfg.get("tracker_cloud"))
+
+
+def _task_description(conn, task) -> str:
+    parts = []
+    if task["msg_id"]:
+        message = conn.execute(
+            "SELECT subject, sender, source FROM messages WHERE id = ?",
+            (task["msg_id"],)).fetchone()
+        if message:
+            parts.append(f"Источник: {message['subject'] or 'сообщение'} "
+                         f"({message['sender'] or message['source']})")
+    steps = conn.execute(
+        "SELECT text FROM task_steps WHERE task_id = ? ORDER BY ord, id",
+        (task["id"],)).fetchall()
+    if steps:
+        parts.append("Этапы:")
+        parts.extend(f"• {step['text']}" for step in steps)
+    parts.append("Создано ассистентом Asist24: https://asist24.ru")
+    return "\n".join(parts)
+
+
+def export_task(conn, cfg: dict, task_row) -> dict:
+    """Выгружает одну задачу в календарь и/или трекер. Возвращает отчёт."""
+    result = {"id": task_row["id"], "calendar": None, "tracker": None, "errors": []}
+    summary = (task_row["text"] or "Задача")[:200]
+    description = _task_description(conn, task_row)
+
+    if cfg.get("calendar_enabled") and not task_row["cal_uid"]:
+        try:
+            client = _calendar_client(cfg)
+            href = str(cfg.get("calendar_href") or "").strip()
+            if not href:
+                calendars = client.calendars()
+                if not calendars:
+                    raise RuntimeError("в аккаунте нет календарей")
+                href = calendars[0]["href"]
+                cfg["calendar_href"] = href
+            day = task_row["planned_date"] or date.today().isoformat()
+            start_time = task_row["start_time"] or cfg.get("day_start") or "09:00"
+            moment = datetime.fromisoformat(f"{day}T{start_time}")
+            uid = client.create_event(href, summary, description, moment,
+                                      int(task_row["duration_min"] or 60))
+            conn.execute("UPDATE tasks SET cal_uid = ?, cal_href = ?, exported_at = ? WHERE id = ?",
+                         (uid, href, now_iso(), task_row["id"]))
+            result["calendar"] = uid
+        except Exception as exc:  # noqa: BLE001
+            result["errors"].append(f"календарь: {exc}")
+
+    if cfg.get("tracker_enabled") and not task_row["tracker_key"]:
+        try:
+            token, org_id, queue, cloud = _tracker_params(cfg)
+            issue = yandex_tracker.create_issue(
+                token, org_id, queue, summary, description,
+                deadline=task_row["due"] or task_row["planned_date"],
+                priority=task_row["priority"], cloud=cloud)
+            conn.execute("UPDATE tasks SET tracker_key = ?, exported_at = ? WHERE id = ?",
+                         (issue["key"], now_iso(), task_row["id"]))
+            result["tracker"] = issue["key"]
+        except Exception as exc:  # noqa: BLE001
+            result["errors"].append(f"трекер: {exc}")
+
+    conn.commit()
+    return result
+
+
+def export_pending(cfg: dict, limit: int = 30) -> dict:
+    conn = db()
+    rows = conn.execute(
+        """SELECT * FROM tasks
+           WHERE done = 0 AND planned_date IS NOT NULL
+             AND (cal_uid IS NULL OR tracker_key IS NULL)
+           ORDER BY planned_date, id LIMIT ?""", (limit,)).fetchall()
+    pushed, errors = 0, []
+    for row in rows:
+        report = export_task(conn, cfg, row)
+        if report["calendar"] or report["tracker"]:
+            pushed += 1
+        errors.extend(report["errors"])
+    if errors:
+        cfg["last_export_error"] = "; ".join(errors)[:500]
+    else:
+        cfg["last_export_error"] = ""
+    save_config(cfg)
+    return {"pushed": pushed, "checked": len(rows), "errors": errors[:5]}
+
+
+def export_status() -> dict:
+    cfg = load_config()
+    status = {"calendar": None, "tracker": None, "calendar_enabled": bool(cfg.get("calendar_enabled")),
+              "tracker_enabled": bool(cfg.get("tracker_enabled")),
+              "last_error": cfg.get("last_export_error") or ""}
+    if cfg.get("calendar_enabled"):
+        try:
+            calendars = _calendar_client(cfg).calendars()
+            status["calendar"] = {"ok": True, "count": len(calendars),
+                                  "names": [item["name"] for item in calendars][:5]}
+        except Exception as exc:  # noqa: BLE001
+            status["calendar"] = {"ok": False, "error": str(exc)}
+    if cfg.get("tracker_enabled"):
+        try:
+            token, org_id, queue, cloud = _tracker_params(cfg)
+            me = yandex_tracker.ping(token, org_id, cloud=cloud)
+            status["tracker"] = {"ok": True, "user": me.get("display") or me.get("login"),
+                                 "queue": queue}
+        except Exception as exc:  # noqa: BLE001
+            status["tracker"] = {"ok": False, "error": str(exc)}
+    return status
+
+
 def add_message(payload: dict) -> dict:
     """Ручная вставка сообщения (скопированный текст из любого мессенджера)."""
     body = str(payload.get("body") or "").strip()
@@ -990,7 +1140,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/state":
                 cfg = load_config()
                 safe = {k: v for k, v in cfg.items()
-                        if k not in ("password", "deepseek_key", "token", "telegram_token")}
+                        if k not in ("password", "deepseek_key", "token", "telegram_token",
+                        "calendar_password", "tracker_token")}
                 safe["has_credentials"] = bool(cfg.get("login") and cfg.get("password"))
                 safe["has_deepseek"] = bool(cfg.get("deepseek_key"))
                 safe["has_telegram"] = bool(cfg.get("telegram_token"))
@@ -1016,6 +1167,8 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 except Exception as exc:  # noqa: BLE001
                     return self._json({"error": str(exc)}, 502)
+            if path == "/api/export/status":
+                return self._json(export_status())
             if path == "/api/llm/error":
                 return self._json(dict(analyze_mod.LAST_ERROR))
             if path == "/api/llm/check":
@@ -1092,10 +1245,13 @@ class Handler(BaseHTTPRequestHandler):
                 for key in ("login", "password", "sender", "folders", "digest_time",
                             "telegram_token", "day_start", "deepseek_key",
                             "imap_host", "imap_connect_host", "imap_tls",
-                            "whatsapp_url"):
+                            "whatsapp_url", "calendar_login", "calendar_password",
+                            "calendar_href", "tracker_token", "tracker_org_id",
+                            "tracker_queue"):
                     if key in payload and payload[key] is not None:
                         cfg[key] = str(payload[key]).strip()
-                for flag in ("telegram_enabled", "auto_plan", "whatsapp_enabled"):
+                for flag in ("telegram_enabled", "auto_plan", "whatsapp_enabled",
+                             "calendar_enabled", "tracker_enabled", "tracker_cloud"):
                     if flag in payload:
                         cfg[flag] = bool(payload[flag])
                 for number, upper in (("limit", 500), ("max_per_day", 50),
@@ -1174,6 +1330,12 @@ class Handler(BaseHTTPRequestHandler):
                 result = auto_plan(cfg)
                 return self._json({**result, "digest": digest()})
 
+            if path == "/api/export/push":
+                cfg = load_config()
+                if not (cfg.get("calendar_enabled") or cfg.get("tracker_enabled")):
+                    return self._json({"error": "Выгрузка отключена в настройках"}, 400)
+                return self._json({"ok": True, "result": export_pending(cfg, limit=50),
+                                   "status": export_status()})
             if path == "/api/whatsapp/poll":
                 cfg = load_config()
                 try:

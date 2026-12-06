@@ -543,3 +543,6 @@ textarea {
 
 .qr-box { margin: 10px 0 4px; text-align: center; }
 .qr-box img { border-radius: 12px; background: #fff; padding: 8px; width: 260px; height: 260px; }
+
+.task-marks { display: inline-flex; gap: 4px; align-items: center; }
+.task-marks .mini-tag { text-decoration: none; }

@@ -157,10 +157,17 @@ function taskBlock(task) {
         <input type="checkbox" data-step="${step.id}" ${step.done ? 'checked' : ''}>
         <span>${esc(step.text)}</span>
       </label>`).join('');
+  const marks = [];
+  if (task.cal_uid) marks.push('<span class="mini-tag" title="Выгружено в календарь">📅</span>');
+  if (task.tracker_key) {
+    marks.push(`<a class="mini-tag" target="_blank" rel="noopener" href="https://tracker.yandex.ru/${esc(task.tracker_key)}">${esc(task.tracker_key)}</a>`);
+  }
+  const marksHtml = marks.length ? `<span class="task-marks">${marks.join(' ')}</span>` : '';
   const head = total
     ? `<div class="task-line">
          <span class="task-title">${esc(task.text)}</span>
          ${progress}
+         ${marksHtml}
          <span class="badge ${prio.cls}">${prio.label}</span>
        </div>`
     : `<label class="action ${task.done ? 'done' : ''}">
@@ -392,6 +399,38 @@ function renderSettings() {
     <div style="height:10px"></div>
     <button class="btn" id="wa-check">Проверить WhatsApp сейчас</button>
 
+    <div class="section-title">Яндекс.Календарь</div>
+    <label class="check"><input type="checkbox" id="cfg-cal-on" ${cfg.calendar_enabled ? 'checked' : ''}> Выгружать задачи в календарь</label>
+    <div class="field">
+      <label>Логин Яндекс.Календаря</label>
+      <input id="cfg-cal-login" value="${esc(cfg.calendar_login || cfg.login || '')}" placeholder="user@yandex.ru">
+    </div>
+    <div class="field">
+      <label>Пароль приложения «Календарь»</label>
+      <input id="cfg-cal-pass" type="password" placeholder="${cfg.calendar_enabled ? 'сохранён (оставьте пустым)' : 'пароль приложения типа «Календарь»'}">
+      <div class="hint">id.yandex.ru → Пароли приложений → «Календарь». Почтовый пароль не подойдёт; новый активируется до 2–3 часов.</div>
+    </div>
+    <div class="hint" id="cal-status">проверяю…</div>
+
+    <div class="section-title">Яндекс.Трекер</div>
+    <label class="check"><input type="checkbox" id="cfg-trk-on" ${cfg.tracker_enabled ? 'checked' : ''}> Создавать задачи в Трекере</label>
+    <div class="field">
+      <label>OAuth-токен</label>
+      <input id="cfg-trk-token" type="password" placeholder="${cfg.tracker_enabled ? 'сохранён (оставьте пустым)' : 'токен OAuth'}">
+    </div>
+    <div class="field">
+      <label>ID организации (X-Org-ID)</label>
+      <input id="cfg-trk-org" value="${esc(cfg.tracker_org_id || '')}" placeholder="например, 1234567">
+    </div>
+    <div class="field">
+      <label>Очередь</label>
+      <input id="cfg-trk-queue" value="${esc(cfg.tracker_queue || '')}" placeholder="TEST">
+    </div>
+    <label class="check"><input type="checkbox" id="cfg-trk-cloud" ${cfg.tracker_cloud ? 'checked' : ''}> Организация Yandex Cloud (X-Cloud-Org-ID)</label>
+    <div class="hint" id="trk-status">проверяю…</div>
+    <div style="height:10px"></div>
+    <button class="btn" id="export-push">Выгрузить задачи сейчас</button>
+
     <div class="section-title">Вставить сообщение вручную</div>
     <button class="btn" id="paste-btn">Скопированный текст → задача</button>
     <div style="height:10px"></div>
@@ -428,6 +467,12 @@ function renderSettings() {
       auto_plan: $('#cfg-autoplan').checked,
       telegram_enabled: $('#cfg-tg-on').checked,
       whatsapp_enabled: $('#cfg-wa-on').checked,
+      calendar_enabled: $('#cfg-cal-on').checked,
+      calendar_login: $('#cfg-cal-login').value.trim(),
+      tracker_enabled: $('#cfg-trk-on').checked,
+      tracker_org_id: $('#cfg-trk-org').value.trim(),
+      tracker_queue: $('#cfg-trk-queue').value.trim(),
+      tracker_cloud: $('#cfg-trk-cloud').checked,
     };
     const pwd = $('#cfg-password').value.trim();
     if (pwd) payload.password = pwd;
@@ -435,6 +480,10 @@ function renderSettings() {
     if (deepseek) payload.deepseek_key = deepseek;
     const tgToken = $('#cfg-tg-token').value.trim();
     if (tgToken) payload.telegram_token = tgToken;
+    const calPass = $('#cfg-cal-pass').value.trim();
+    if (calPass) payload.calendar_password = calPass;
+    const trkToken = $('#cfg-trk-token').value.trim();
+    if (trkToken) payload.tracker_token = trkToken;
     const typedToken = $('#cfg-token').value.trim();
     if (typedToken !== getToken()) setToken(typedToken);
     try {
@@ -484,6 +533,21 @@ function renderSettings() {
   });
 
   loadWhatsappStatus();
+  $('#export-push').addEventListener('click', async () => {
+    try {
+      const data = await api('/api/export/push', { method: 'POST', body: '{}' });
+      const result = data.result || {};
+      if (result.errors && result.errors.length) {
+        toast(`Выгружено ${result.pushed}, ошибки: ${result.errors[0]}`, true);
+      } else {
+        toast(`Выгружено задач: ${result.pushed}`);
+      }
+      loadExportStatus();
+    } catch (err) { toast(err.message, true); }
+  });
+
+  loadExportStatus();
+
 
   $('#paste-btn').addEventListener('click', () => openPasteModal());
 
@@ -522,6 +586,34 @@ function refreshQr() {
     if (!current) { clearInterval(qrTimer); qrTimer = null; return; }
     current.src = `/api/whatsapp/qr?t=${Date.now()}${suffix}`;
   }, 20000);
+}
+
+
+async function loadExportStatus() {
+  const calBox = document.getElementById('cal-status');
+  const trkBox = document.getElementById('trk-status');
+  if (!calBox && !trkBox) return;
+  try {
+    const status = await api('/api/export/status');
+    if (calBox) {
+      if (!status.calendar_enabled) calBox.textContent = 'выгрузка выключена';
+      else if (status.calendar && status.calendar.ok) {
+        calBox.textContent = `подключено, календарей: ${status.calendar.count}`;
+      } else {
+        calBox.textContent = 'ошибка: ' + ((status.calendar && status.calendar.error) || 'нет данных');
+      }
+    }
+    if (trkBox) {
+      if (!status.tracker_enabled) trkBox.textContent = 'выгрузка выключена';
+      else if (status.tracker && status.tracker.ok) {
+        trkBox.textContent = `подключено: ${status.tracker.user}, очередь ${status.tracker.queue}`;
+      } else {
+        trkBox.textContent = 'ошибка: ' + ((status.tracker && status.tracker.error) || 'нет данных');
+      }
+    }
+  } catch (err) {
+    if (calBox) calBox.textContent = 'не удалось проверить: ' + err.message;
+  }
 }
 
 async function loadWhatsappStatus() {
