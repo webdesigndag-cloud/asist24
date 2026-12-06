@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Уточняющий вопрос",
+    "description": "Задаёт уточняющий вопрос в Telegram или WhatsApp и отслеживает ответ.",
+    "detail": "docs/DETAIL.md"
+  }
+}

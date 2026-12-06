@@ -201,6 +201,19 @@ def init_db() -> None:
             created_at TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS dialogs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            original_msg_id INTEGER,
+            messenger TEXT NOT NULL,
+            chat_id TEXT NOT NULL,
+            question TEXT NOT NULL,
+            answer TEXT,
+            answer_msg_id INTEGER,
+            status TEXT DEFAULT 'pending',
+            created_at TEXT NOT NULL,
+            answered_at TEXT
+        );
+
         CREATE TABLE IF NOT EXISTS tool_exports (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             kind TEXT NOT NULL,
@@ -301,6 +314,7 @@ def collect_mail(cfg: dict, folders: list | None = None,
     if not cfg.get("login") or not cfg.get("password"):
         raise RuntimeError("Не заданы логин и пароль приложения в настройках.")
 
+    expire_dialogs()
     stats = {"fetched": 0, "new": 0, "new_ids": [], "folders": []}
     folders = folders or [f.strip() for f in str(cfg.get("folders") or "INBOX").split(",") if f.strip()]
     sender = (sender or cfg.get("sender") or "").strip()
@@ -1259,6 +1273,7 @@ def tool_fetch_telegram_messages(payload: dict) -> dict:
             (ext_id, item.get("ts") or now_iso(), sender, sender,
              f"Telegram: {chat}", text, now_iso()))
         if cur.rowcount:
+            _match_dialogs(conn, "telegram", item.get("chat_id"), text, cur.lastrowid)
             letters.append({
                 "id": cur.lastrowid,
                 "chat": chat,
@@ -1338,6 +1353,7 @@ def tool_fetch_whatsapp_messages(payload: dict) -> dict:
             (ext_id, item.get("ts") or now_iso(), sender, sender,
              f"WhatsApp: {chat}", text, now_iso()))
         if cur.rowcount:
+            _match_dialogs(conn, "whatsapp", item.get("chatId"), text, cur.lastrowid)
             letters.append({
                 "id": cur.lastrowid,
                 "chat": chat,
@@ -1380,6 +1396,106 @@ def tool_send_whatsapp_message(payload: dict) -> dict:
         raise RuntimeError(result.get("error") or "WhatsApp не принял сообщение")
     print(f"[tool] send_whatsapp_message chat={chat_id} id={result.get('id')}")
     return {"ok": True, "message_id": result.get("id"), "chat_id": chat_id}
+
+
+
+def _bridge_url(cfg: dict, messenger: str) -> str:
+    if messenger == "telegram":
+        return str(cfg.get("telegram_bridge_url") or "http://telegram:3002").rstrip("/")
+    if messenger == "whatsapp":
+        return str(cfg.get("whatsapp_bridge_url") or "http://whatsapp:3001").rstrip("/")
+    raise ValueError("messenger должен быть telegram или whatsapp")
+
+
+def _send_to_bridge(cfg: dict, messenger: str, chat_id, text: str) -> dict:
+    url = _bridge_url(cfg, messenger)
+    if messenger == "telegram":
+        body = {"chat_id": int(chat_id), "text": text}
+    else:
+        body = {"chat_id": str(chat_id), "text": text}
+    data = json.dumps(body).encode("utf-8")
+    request = urllib.request.Request(url + "/send", data=data, method="POST",
+                                     headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=40) as response:
+        result = json.loads(response.read().decode("utf-8"))
+    if not result.get("ok"):
+        raise RuntimeError(result.get("error") or f"{messenger}: сообщение не отправлено")
+    return result
+
+
+def _match_dialogs(conn, messenger: str, chat_id, text: str, msg_id: int | None) -> int:
+    """Закрывает открытые диалоги этого чата ответом."""
+    row = conn.execute(
+        """SELECT id FROM dialogs
+           WHERE messenger = ? AND chat_id = ? AND status = 'pending'
+           ORDER BY id DESC LIMIT 1""",
+        (messenger, str(chat_id))).fetchone()
+    if not row:
+        return 0
+    conn.execute(
+        """UPDATE dialogs SET answer = ?, answer_msg_id = ?, status = 'answered',
+           answered_at = ? WHERE id = ?""",
+        (text[:2000], msg_id, now_iso(), row["id"]))
+    print(f"[dialog] ответ получен для #{row['id']} ({messenger})")
+    return 1
+
+
+def tool_send_clarification(payload: dict) -> dict:
+    """Отправляет уточняющий вопрос и открывает диалог."""
+    cfg = load_config()
+    messenger = str(payload.get("messenger") or "").strip().lower()
+    chat_id = payload.get("chat_id")
+    question = str(payload.get("question") or "").strip()
+    original_msg_id = payload.get("original_message_id")
+    if messenger not in ("telegram", "whatsapp"):
+        raise ValueError("messenger должен быть telegram или whatsapp")
+    if chat_id in (None, ""):
+        raise ValueError("chat_id обязателен")
+    if not question:
+        raise ValueError("question обязателен")
+
+    result = _send_to_bridge(cfg, messenger, chat_id, question)
+
+    conn = db()
+    cur = conn.execute(
+        """INSERT INTO dialogs (original_msg_id, messenger, chat_id, question,
+                                status, created_at)
+           VALUES (?, ?, ?, ?, 'pending', ?)""",
+        (original_msg_id, messenger, str(chat_id), question, now_iso()))
+    conn.commit()
+    dialog_id = cur.lastrowid
+    print(f"[tool] send_clarification #{dialog_id} {messenger} chat={chat_id}")
+    return {"dialog_id": dialog_id, "status": "pending",
+            "message_id": result.get("id"), "messenger": messenger}
+
+
+def expire_dialogs(days: int = 7) -> int:
+    """Помечает старые открытые вопросы как expired."""
+    conn = db()
+    cur = conn.execute(
+        """UPDATE dialogs SET status = 'expired'
+           WHERE status = 'pending' AND created_at < datetime('now', ?)""",
+        (f'-{int(days)} days',))
+    conn.commit()
+    return cur.rowcount
+
+
+def dialogs_list(limit: int = 50) -> dict:
+    conn = db()
+    rows = conn.execute(
+        """SELECT * FROM dialogs ORDER BY id DESC LIMIT ?""", (limit,)).fetchall()
+    items = [{
+        "id": row["id"],
+        "messenger": row["messenger"],
+        "chat_id": row["chat_id"],
+        "question": row["question"],
+        "answer": row["answer"],
+        "status": row["status"],
+        "created_at": row["created_at"],
+        "answered_at": row["answered_at"],
+    } for row in rows]
+    pending = [item for item in items if item["status"] == "pending"]
+    return {"dialogs": items, "pending": len(pending)}
 
 
 def add_message(payload: dict) -> dict:
@@ -1827,6 +1943,19 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"ok": False, "error": f"WhatsApp: {exc}"}, 502)
                 return self._json({"ok": True, "result": result})
 
+            if path == "/api/internal/tools/send-clarification":
+                payload = self._body()
+                try:
+                    result = tool_send_clarification(payload)
+                except ValueError as exc:
+                    return self._json({"ok": False, "error": str(exc)}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"уточнение: {exc}"}, 502)
+                return self._json({"ok": True, "dialog": result})
+
+            if path == "/api/dialogs":
+                return self._json(dialogs_list())
             if path == "/api/export/push":
                 cfg = load_config()
                 if not (cfg.get("calendar_enabled") or cfg.get("tracker_enabled")):

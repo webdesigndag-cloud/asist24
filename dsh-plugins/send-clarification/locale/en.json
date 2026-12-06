@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Send clarification",
+    "description": "Asks a clarifying question in Telegram or WhatsApp and tracks the answer.",
+    "detail": "docs/DETAIL.md"
+  }
+}
