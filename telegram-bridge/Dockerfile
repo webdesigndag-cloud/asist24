@@ -5,7 +5,8 @@ RUN pip install --no-cache-dir telethon qrcode pillow
 WORKDIR /app
 COPY bridge.py ./
 
-ENV DATA_DIR=/data
+ENV DATA_DIR=/data \
+    PYTHONUNBUFFERED=1
 EXPOSE 3002
 
 CMD ["python", "bridge.py"]
