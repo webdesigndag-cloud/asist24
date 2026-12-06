@@ -1673,6 +1673,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(safe)
             if path == "/api/digest":
                 return self._json(digest())
+            if path == "/api/dialogs":
+                return self._json(dialogs_list())
             if path == "/api/whatsapp/status":
                 return self._json(whatsapp_status())
             if path == "/api/whatsapp/qr":
@@ -1690,8 +1692,6 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 except Exception as exc:  # noqa: BLE001
                     return self._json({"error": str(exc)}, 502)
-            if path == "/api/dialogs":
-                return self._json(dialogs_list())
             if path == "/api/export/status":
 
                 return self._json(export_status())
