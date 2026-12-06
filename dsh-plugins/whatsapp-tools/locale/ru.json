@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Инструменты WhatsApp",
+    "description": "Читает новые сообщения WhatsApp и отправляет ответы через мост Asist24.",
+    "detail": "docs/DETAIL.md"
+  }
+}

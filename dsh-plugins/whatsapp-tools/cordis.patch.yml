@@ -1,0 +1,6 @@
+- insert:
+    - id: asist24-whatsapp-tools
+      name: '@asist24/dsh-tools-whatsapp'
+      config:
+        baseUrl: 'https://asist24.ru'
+        tokenEnv: 'ASSIST_TOKEN'

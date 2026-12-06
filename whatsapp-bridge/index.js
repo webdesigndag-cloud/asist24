@@ -244,6 +244,28 @@ const server = http.createServer((req, res) => {
     return res.end(state.qrPng);
   }
 
+
+  if (url.pathname === '/send' && req.method === 'POST') {
+    let raw = '';
+    req.on('data', (chunk) => { raw += chunk; });
+    req.on('end', async () => {
+      try {
+        const payload = JSON.parse(raw || '{}');
+        const jid = String(payload.chat_id || '').trim();
+        const text = String(payload.text || '').trim();
+        if (!jid || !text) return json(res, 400, { ok: false, error: 'нужны chat_id и text' });
+        if (!state.connected || !state.sock) {
+          return json(res, 503, { ok: false, error: 'WhatsApp не подключён (нет сессии)' });
+        }
+        const sent = await state.sock.sendMessage(jid, { text });
+        return json(res, 200, { ok: true, id: sent && sent.key ? sent.key.id : null });
+      } catch (error) {
+        return json(res, 502, { ok: false, error: error.message });
+      }
+    });
+    return;
+  }
+
   if (url.pathname === '/messages') {
     const since = Number(url.searchParams.get('since') || 0);
     const limit = Math.min(Number(url.searchParams.get('limit') || 100), 500);

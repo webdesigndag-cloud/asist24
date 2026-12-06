@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "WhatsApp tools",
+    "description": "Reads new WhatsApp messages and sends replies through the Asist24 bridge.",
+    "detail": "docs/DETAIL.md"
+  }
+}

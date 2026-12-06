@@ -1303,6 +1303,85 @@ def tool_send_telegram_message(payload: dict) -> dict:
     return {"ok": True, "message_id": result.get("id"), "chat_id": chat_id}
 
 
+
+def _whatsapp_url(cfg: dict) -> str:
+    return str(cfg.get("whatsapp_bridge_url") or "http://whatsapp:3001").rstrip("/")
+
+
+def tool_fetch_whatsapp_messages(payload: dict) -> dict:
+    """Забирает новые сообщения из WhatsApp-моста; анализ не запускает."""
+    cfg = load_config()
+    url = _whatsapp_url(cfg)
+    since_raw = payload.get("since")
+    since = int(cfg.get("whatsapp_last_seq") or 0) if since_raw in (None, "") else int(since_raw)
+
+    with urllib.request.urlopen(f"{url}/messages?since={since}", timeout=30) as response:
+        data = json.loads(response.read().decode("utf-8"))
+
+    conn = db()
+    letters = []
+    max_seq = since
+    for item in data.get("messages", []):
+        seq = int(item.get("seq") or 0)
+        max_seq = max(max_seq, seq)
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        ext_id = f"wa:{item.get('chatId')}:{item.get('id')}"
+        chat = str(item.get("chat") or "WhatsApp")
+        sender = str(item.get("sender") or chat)
+        cur = conn.execute(
+            """INSERT OR IGNORE INTO messages
+               (source, ext_id, ts, sender, sender_name, subject, body, folder,
+                attachments, analyzed, created_at)
+               VALUES ('whatsapp', ?, ?, ?, ?, ?, ?, 'whatsapp', '', 0, ?)""",
+            (ext_id, item.get("ts") or now_iso(), sender, sender,
+             f"WhatsApp: {chat}", text, now_iso()))
+        if cur.rowcount:
+            letters.append({
+                "id": cur.lastrowid,
+                "chat": chat,
+                "chat_id": item.get("chatId"),
+                "sender": sender,
+                "text": text[:1000],
+                "date": item.get("ts"),
+            })
+    conn.commit()
+
+    if max_seq != int(cfg.get("whatsapp_last_seq") or 0):
+        cfg["whatsapp_last_seq"] = max_seq
+        save_config(cfg)
+    print(f"[tool] fetch_whatsapp_messages since={since} new={len(letters)}")
+    return {
+        "new": len(letters),
+        "messages": letters,
+        "note": "Анализ не выполнялся: сообщения только сохранены.",
+    }
+
+
+def tool_send_whatsapp_message(payload: dict) -> dict:
+    """Отправляет сообщение в WhatsApp через мост."""
+    cfg = load_config()
+    url = _whatsapp_url(cfg)
+    chat_id = str(payload.get("chat_id") or "").strip()
+    text = str(payload.get("text") or "").strip()
+    if not chat_id:
+        raise ValueError("chat_id обязателен (jid вида 79991234567@s.whatsapp.net)")
+    if not text:
+        raise ValueError("text обязателен")
+
+    body = json.dumps({"chat_id": chat_id, "text": text}).encode("utf-8")
+    request = urllib.request.Request(
+        url + "/send", data=body, method="POST",
+        headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=40) as response:
+        result = json.loads(response.read().decode("utf-8"))
+    if not result.get("ok"):
+        raise RuntimeError(result.get("error") or "WhatsApp не принял сообщение")
+    print(f"[tool] send_whatsapp_message chat={chat_id} id={result.get('id')}")
+    return {"ok": True, "message_id": result.get("id"), "chat_id": chat_id}
+
+
 def add_message(payload: dict) -> dict:
     """Ручная вставка сообщения (скопированный текст из любого мессенджера)."""
     body = str(payload.get("body") or "").strip()
@@ -1726,6 +1805,26 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as exc:  # noqa: BLE001
                     traceback.print_exc()
                     return self._json({"ok": False, "error": f"Telegram: {exc}"}, 502)
+                return self._json({"ok": True, "result": result})
+
+            if path == "/api/internal/tools/fetch-whatsapp-messages":
+                payload = self._body()
+                try:
+                    result = tool_fetch_whatsapp_messages(payload)
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"WhatsApp: {exc}"}, 502)
+                return self._json({"ok": True, **result})
+
+            if path == "/api/internal/tools/send-whatsapp-message":
+                payload = self._body()
+                try:
+                    result = tool_send_whatsapp_message(payload)
+                except ValueError as exc:
+                    return self._json({"ok": False, "error": str(exc)}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"WhatsApp: {exc}"}, 502)
                 return self._json({"ok": True, "result": result})
 
             if path == "/api/export/push":
