@@ -1,0 +1,6 @@
+- insert:
+    - id: asist24-analyze-heuristic
+      name: '@asist24/dsh-tool-analyze-heuristic'
+      config:
+        baseUrl: 'https://asist24.ru'
+        tokenEnv: 'ASSIST_TOKEN'

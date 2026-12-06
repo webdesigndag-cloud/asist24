@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Heuristic analysis",
+    "description": "Fallback message analysis without an LLM: type, priority, deadline, actions and steps.",
+    "detail": "docs/DETAIL.md"
+  }
+}

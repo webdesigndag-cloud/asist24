@@ -1498,6 +1498,23 @@ def dialogs_list(limit: int = 50) -> dict:
     return {"dialogs": items, "pending": len(pending)}
 
 
+
+def tool_analyze_heuristic(payload: dict) -> dict:
+    """Резервный анализ без LLM — та же эвристика, что в analyze.py."""
+    text_value = str(payload.get("text") or "").strip()
+    if not text_value:
+        raise ValueError("text обязателен")
+    subject = str(payload.get("subject") or "").strip()
+    sender = str(payload.get("sender") or "").strip()
+    chat = bool(payload.get("chat"))
+    result = analyze.heuristic(text_value, subject=subject, sender=sender, chat=chat,
+                               attachment_text=str(payload.get("attachment_text") or ""))
+    result["engine"] = "heuristic"
+    print(f"[tool] analyze_heuristic kind={result.get('kind')} "
+          f"priority={result.get('priority')}")
+    return result
+
+
 def add_message(payload: dict) -> dict:
     """Ручная вставка сообщения (скопированный текст из любого мессенджера)."""
     body = str(payload.get("body") or "").strip()
@@ -1956,6 +1973,17 @@ class Handler(BaseHTTPRequestHandler):
                     traceback.print_exc()
                     return self._json({"ok": False, "error": f"уточнение: {exc}"}, 502)
                 return self._json({"ok": True, "dialog": result})
+
+            if path == "/api/internal/tools/analyze-heuristic":
+                payload = self._body()
+                try:
+                    result = tool_analyze_heuristic(payload)
+                except ValueError as exc:
+                    return self._json({"ok": False, "error": str(exc)}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"эвристика: {exc}"}, 502)
+                return self._json({"ok": True, "analysis": result})
 
             if path == "/api/export/push":
                 cfg = load_config()
