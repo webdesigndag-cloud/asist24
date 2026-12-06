@@ -17,7 +17,7 @@ export function apply(ctx, config = {}) {
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'dismiss_message',
     description:
-      'Скрывает сообщение из сводки Asist24: информационные, рассылки, спам и всё, ' +
+      'Удаляет сообщение из базы Asist24: информационные, рассылки, спам и всё, ' +
       'что не содержит просьбы или указания выполнить действие. ' +
       'Используй для каждого сообщения, по которому не создаётся задача.',
     parameters: {
@@ -27,16 +27,16 @@ export function apply(ctx, config = {}) {
       },
       msg_ids: {
         type: 'string',
-        description: 'Несколько ID через запятую (если нужно скрыть пачкой)',
+        description: 'Несколько ID через запятую (если нужно удалить пачкой)',
       },
     },
     output: {
       schema: { type: 'json' },
       render: (_args, value) => [{
         type: 'text',
-        text: value && value.hidden !== undefined
-          ? `скрыто сообщений: ${value.hidden}`
-          : 'не скрыто',
+        text: value && value.deleted !== undefined
+          ? `удалено сообщений: ${value.deleted}`
+          : 'не удалено',
       }],
     },
     async execute(args, exec) {

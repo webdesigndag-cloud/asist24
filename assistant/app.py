@@ -1652,7 +1652,7 @@ def maintenance() -> dict:
 
 
 def tool_dismiss_message(payload: dict) -> dict:
-    """Убирает сообщение из сводки: инфо, спам или не требует действия."""
+    """Удаляет сообщение, которое не требует действия: инфо, рассылка, спам."""
     ids = payload.get("msg_ids")
     if ids is None and payload.get("msg_id") is not None:
         ids = [payload.get("msg_id")]
@@ -1669,11 +1669,14 @@ def tool_dismiss_message(payload: dict) -> dict:
 
     conn = db()
     marks = ",".join("?" for _ in clean)
-    cur = conn.execute(
-        f"UPDATE messages SET hidden = 1, analyzed = 1 WHERE id IN ({marks})", clean)
+    # связанные задачи отвязываем (их не должно быть, но данные не теряем)
+    conn.execute(f"UPDATE tasks SET msg_id = NULL WHERE msg_id IN ({marks})", clean)
+    conn.execute(f"DELETE FROM analyses WHERE msg_id IN ({marks})", clean)
+    conn.execute(f"DELETE FROM attachments WHERE msg_id IN ({marks})", clean)
+    cur = conn.execute(f"DELETE FROM messages WHERE id IN ({marks})", clean)
     conn.commit()
-    print(f"[tool] dismiss_message ids={clean} hidden={cur.rowcount}")
-    return {"hidden": cur.rowcount, "ids": clean}
+    print(f"[tool] dismiss_message ids={clean} deleted={cur.rowcount}")
+    return {"deleted": cur.rowcount, "ids": clean}
 
 
 def add_message(payload: dict) -> dict:

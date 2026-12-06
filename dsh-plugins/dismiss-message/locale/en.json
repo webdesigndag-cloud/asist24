@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Dismiss message",
-    "description": "Hides informational, spam and no-action messages from the Asist24 digest.",
+    "title": "Delete message",
+    "description": "Deletes informational, spam and no-action messages from the Asist24 database.",
     "detail": "docs/DETAIL.md"
   }
 }
