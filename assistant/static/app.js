@@ -270,7 +270,30 @@ function renderSummary() {
     ? messages.map(messageCard).join('')
     : `<div class="empty"><span class="big">📭</span>Писем пока нет.<br>Нажмите ⟳, чтобы проверить почту.</div>`;
 
-  $('#view').innerHTML = chips + cards;
+  $('#view').innerHTML = `${chips}<div id="dialogs-slot"></div>${cards}`;
+  loadDialogs();
+}
+
+function dialogsBlock(list) {
+  const items = list.map((dialog) => `
+    <div class="dialog-row">
+      <span class="mini-tag">${dialog.messenger === 'telegram' ? 'TG' : 'WA'}</span>
+      <b>${esc(dialog.chat_id)}</b>
+      <div class="hint">${esc(dialog.question)}</div>
+    </div>`).join('');
+  return `<div class="section-title">Ждём ответа · ${list.length}</div>${items}`;
+}
+
+async function loadDialogs() {
+  const slot = document.getElementById('dialogs-slot');
+  if (!slot) return;
+  try {
+    const data = await api('/api/dialogs');
+    const pending = (data.dialogs || []).filter((item) => item.status === 'pending');
+    slot.innerHTML = pending.length ? dialogsBlock(pending) : '';
+  } catch (err) {
+    slot.innerHTML = '';
+  }
 }
 
 function renderTasks() {

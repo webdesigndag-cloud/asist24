@@ -546,3 +546,5 @@ textarea {
 
 .task-marks { display: inline-flex; gap: 4px; align-items: center; }
 .task-marks .mini-tag { text-decoration: none; }
+
+.dialog-row { padding: 10px 12px; border-top: 1px solid var(--line); }
