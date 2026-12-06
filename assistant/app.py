@@ -1623,6 +1623,11 @@ def tool_create_task(payload: dict) -> dict:
         row = conn.execute("SELECT id FROM tasks WHERE id = ?",
                            (int(existing["external_id"]),)).fetchone()
         if row:
+            dialog_id = payload.get("dialog_id")
+            if dialog_id:
+                conn.execute(
+                    "UPDATE dialogs SET status = 'resolved' WHERE id = ?", (int(dialog_id),))
+                conn.commit()
             print(f"[tool] create_task ref={ref} -> #{row['id']} (повтор)")
             return {"task_id": row["id"], "duplicate": True}
 

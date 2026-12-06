@@ -54,6 +54,10 @@ export function apply(ctx, config = {}) {
         type: 'string',
         description: 'Свой ключ идемпотентности',
       },
+      dialog_id: {
+        type: 'integer',
+        description: 'ID отвеченного диалога: после создания задачи он закроется',
+      },
     },
     output: {
       schema: { type: 'json' },
