@@ -13,9 +13,9 @@ COPY android ./android
 
 RUN pip install --no-cache-dir pypdf python-docx openpyxl
 
-# OCR для фото от собеседников (номера картриджей и моделей техники)
+# OCR: tesseract для фото и сканов PDF, poppler для рендера страниц
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-rus \
+    && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-rus poppler-utils \
     && rm -rf /var/lib/apt/lists/*
 
 RUN mkdir -p /app/assistant/data /app/assistant/inbox

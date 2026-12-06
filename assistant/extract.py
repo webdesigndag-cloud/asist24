@@ -43,7 +43,10 @@ def _pdf(data: bytes) -> tuple[str, str]:
             chunks.append(page.extract_text() or "")
         text = _clean("\n".join(chunks))
         if not text:
-            return "", "текст не извлечён (возможно, скан)"
+            ocr_text, ocr_note = _pdf_scan(data)
+            if ocr_text:
+                return ocr_text, f"pdf-скан, OCR; {ocr_note}"
+            return "", ocr_note or "текст не извлечён (возможно, скан)"
         return text, f"pdf, страниц: {len(reader.pages)}"
     except Exception as exc:  # noqa: BLE001
         return "", f"ошибка чтения PDF: {exc}"
@@ -110,6 +113,49 @@ def _csv_file(data: bytes) -> tuple[str, str]:
         except UnicodeDecodeError:
             continue
     return "", "не удалось прочитать CSV"
+
+
+
+def _pdf_scan(data: bytes) -> tuple[str, str]:
+    """OCR скана PDF: рендерим страницы в PNG и распознаём как изображения."""
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+
+    if not shutil.which("pdftoppm"):
+        return "", "OCR скана недоступен (нет poppler-utils)"
+    if not shutil.which("tesseract"):
+        return "", "OCR скана недоступен (нет tesseract)"
+
+    workdir = tempfile.mkdtemp(prefix="pdfscan-")
+    pdf_path = os.path.join(workdir, "scan.pdf")
+    try:
+        with open(pdf_path, "wb") as sink:
+            sink.write(data)
+        subprocess.run(
+            ["pdftoppm", "-r", "200", "-png", "-f", "1", "-l", str(min(MAX_PAGES, 5)),
+             pdf_path, os.path.join(workdir, "page")],
+            capture_output=True, timeout=180)
+        pages = sorted(name for name in os.listdir(workdir) if name.startswith("page") and name.endswith(".png"))
+        if not pages:
+            return "", "не удалось отрендерить страницы PDF"
+        chunks = []
+        for page in pages[:5]:
+            result = subprocess.run(
+                ["tesseract", os.path.join(workdir, page), "stdout", "-l", "rus+eng", "--psm", "6"],
+                capture_output=True, text=True, timeout=120)
+            chunk = _clean(result.stdout or "")
+            if chunk:
+                chunks.append(chunk)
+        text = _clean("\n".join(chunks))
+        if not text:
+            return "", "на сканах текст не распознан"
+        return text, f"страниц: {len(pages)}"
+    except Exception as exc:  # noqa: BLE001
+        return "", f"ошибка OCR PDF: {exc}"
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
 
 
 def _image(data: bytes) -> tuple[str, str]:
