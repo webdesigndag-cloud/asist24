@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import imaplib
 import json
 import mimetypes
@@ -195,6 +196,16 @@ def init_db() -> None:
             done INTEGER DEFAULT 0,
             ord INTEGER DEFAULT 0,
             created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS tool_exports (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            ref_key TEXT NOT NULL,
+            external_id TEXT NOT NULL,
+            url TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE(kind, ref_key)
         );
 
         CREATE TABLE IF NOT EXISTS attachments (
@@ -982,6 +993,66 @@ def export_status() -> dict:
     return status
 
 
+
+# --------------------------------------------------------------------------
+# инструменты для DSH-агента
+# --------------------------------------------------------------------------
+def _export_ref(payload: dict) -> str:
+    task_id = payload.get("task_id")
+    msg_id = payload.get("msg_id")
+    if payload.get("ref"):
+        return str(payload["ref"])[:200]
+    if task_id:
+        return f"task:{task_id}"
+    if msg_id:
+        return f"msg:{msg_id}"
+    raw = "|".join(str(payload.get(key) or "") for key in
+                   ("queue", "summary", "deadline", "description"))
+    return "hash:" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def tool_create_tracker_issue(payload: dict) -> dict:
+    """Идемпотентно создаёт задачу в Трекере; повтор возвращает существующий ключ."""
+    cfg = load_config()
+    queue = str(payload.get("queue") or cfg.get("tracker_queue") or "").strip()
+    summary = str(payload.get("summary") or "").strip()
+    if not summary:
+        raise ValueError("summary обязателен")
+    if not queue:
+        raise ValueError("queue обязателен (или задайте очередь по умолчанию)")
+    if not cfg.get("tracker_token"):
+        raise ValueError("не задан OAuth-токен Трекера")
+
+    ref = _export_ref(payload)
+    conn = db()
+    existing = conn.execute(
+        "SELECT external_id, url FROM tool_exports WHERE kind = 'tracker' AND ref_key = ?",
+        (ref,)).fetchone()
+    if existing:
+        print(f"[tool] create_tracker_issue ref={ref} -> {existing['external_id']} (повтор)")
+        return {"key": existing["external_id"], "url": existing["url"], "duplicate": True}
+
+    token, org_id, _, cloud = _tracker_params(cfg)
+    issue = yandex_tracker.create_issue(
+        token, org_id, queue, summary,
+        str(payload.get("description") or "")[:10000],
+        deadline=payload.get("deadline") or None,
+        priority=payload.get("priority") or None, cloud=cloud)
+
+    conn.execute(
+        """INSERT OR IGNORE INTO tool_exports
+           (kind, ref_key, external_id, url, created_at)
+           VALUES ('tracker', ?, ?, ?, ?)""",
+        (ref, issue["key"], issue.get("url", ""), now_iso()))
+    task_id = payload.get("task_id")
+    if task_id:
+        conn.execute("UPDATE tasks SET tracker_key = ?, exported_at = ? WHERE id = ?",
+                     (issue["key"], now_iso(), task_id))
+    conn.commit()
+    print(f"[tool] create_tracker_issue ref={ref} queue={queue} -> {issue['key']}")
+    return issue
+
+
 def add_message(payload: dict) -> dict:
     """Ручная вставка сообщения (скопированный текст из любого мессенджера)."""
     body = str(payload.get("body") or "").strip()
@@ -1340,6 +1411,16 @@ class Handler(BaseHTTPRequestHandler):
                 result = auto_plan(cfg)
                 return self._json({**result, "digest": digest()})
 
+            if path == "/api/internal/tools/create-tracker-issue":
+                payload = self._body()
+                try:
+                    result = tool_create_tracker_issue(payload)
+                except ValueError as exc:
+                    return self._json({"ok": False, "error": str(exc)}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"трекер: {exc}"}, 502)
+                return self._json({"ok": True, "issue": result})
             if path == "/api/export/push":
                 cfg = load_config()
                 if not (cfg.get("calendar_enabled") or cfg.get("tracker_enabled")):
