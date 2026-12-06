@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Fetch emails",
+    "description": "Fetches new letters from Yandex Mail through Asist24 and stores them without analysis.",
+    "detail": "docs/DETAIL.md"
+  }
+}

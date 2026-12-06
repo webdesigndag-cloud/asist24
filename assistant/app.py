@@ -287,12 +287,25 @@ def now_iso() -> str:
 # --------------------------------------------------------------------------
 # mail collection
 # --------------------------------------------------------------------------
-def collect_mail(cfg: dict) -> dict:
-    """Читает письма по IMAP и складывает новые в базу. Возвращает статистику."""
+def collect_mail(cfg: dict, folders: list | None = None,
+                 sender: str | None = None, limit: int | None = None,
+                 since: str | None = None) -> dict:
+    """Читает письма по IMAP и складывает новые в базу. Возвращает статистику.
+
+    Параметры (folders/sender/limit/since) переопределяют настройки — используется
+    инструментом fetch_emails.
+    """
     if not cfg.get("login") or not cfg.get("password"):
         raise RuntimeError("Не заданы логин и пароль приложения в настройках.")
 
-    stats = {"fetched": 0, "new": 0, "folders": []}
+    stats = {"fetched": 0, "new": 0, "new_ids": [], "folders": []}
+    folders = folders or [f.strip() for f in str(cfg.get("folders") or "INBOX").split(",") if f.strip()]
+    sender = (sender or cfg.get("sender") or "").strip()
+    limit = int(limit or cfg.get("limit") or 20)
+    try:
+        since_criteria = mf.imap_since(since) if since else None
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
     imap_host = str(cfg.get("imap_host") or "imap.yandex.ru")
     imap_port = int(cfg.get("imap_port") or 993)
     connect_host = str(cfg.get("imap_connect_host") or "").strip() or None
@@ -304,14 +317,14 @@ def collect_mail(cfg: dict) -> dict:
 
     imap = open_imap()
     try:
-        for folder in [f.strip() for f in str(cfg.get("folders") or "INBOX").split(",") if f.strip()]:
+        for folder in folders:
             box = mf.imap_utf7_encode(folder)
             typ, _ = imap.select(box, readonly=True)
             if typ != "OK":
                 stats["folders"].append({"folder": folder, "error": "нет доступа"})
                 continue
-            uids = mf.imap_search(imap, cfg["sender"], None)
-            uids = uids[-int(cfg.get("limit") or 20):]
+            uids = mf.imap_search(imap, sender, since_criteria)
+            uids = uids[-limit:] if limit else uids
             added = 0
             for uid in uids:
                 raw = None
@@ -344,6 +357,7 @@ def collect_mail(cfg: dict) -> dict:
                 )
                 if cur.rowcount:
                     added += 1
+                    stats["new_ids"].append(cur.lastrowid)
                     save_attachments(cur.lastrowid, letter["attachments"])
             conn = db()
             conn.commit()
@@ -1111,6 +1125,58 @@ def tool_create_calendar_event(payload: dict) -> dict:
     return {"uid": uid, "href": event_href, "duplicate": False}
 
 
+
+def tool_fetch_emails(payload: dict) -> dict:
+    """Читает почту и возвращает новые письма; анализ не запускает."""
+    cfg = load_config()
+    folders_raw = payload.get("folders")
+    if isinstance(folders_raw, str):
+        folders = [item.strip() for item in folders_raw.split(",") if item.strip()]
+    elif isinstance(folders_raw, list):
+        folders = [str(item).strip() for item in folders_raw if str(item).strip()]
+    else:
+        folders = None
+
+    try:
+        limit = int(payload.get("limit") or 10)
+    except (TypeError, ValueError):
+        limit = 10
+    limit = max(1, min(100, limit))
+
+    stats = collect_mail(cfg, folders=folders,
+                         sender=payload.get("sender") or None,
+                         limit=limit,
+                         since=payload.get("since") or None)
+
+    conn = db()
+    letters = []
+    for msg_id in stats.get("new_ids", []):
+        row = conn.execute(
+            """SELECT id, subject, sender, sender_name, ts, folder FROM messages
+               WHERE id = ?""", (msg_id,)).fetchone()
+        if not row:
+            continue
+        attachments = [item["filename"] for item in conn.execute(
+            "SELECT filename FROM attachments WHERE msg_id = ? ORDER BY id", (msg_id,))]
+        letters.append({
+            "id": row["id"],
+            "subject": row["subject"],
+            "sender": row["sender"],
+            "sender_name": row["sender_name"],
+            "date": row["ts"],
+            "folder": row["folder"],
+            "attachments": attachments,
+        })
+    print(f"[tool] fetch_emails sender={payload.get('sender') or cfg.get('sender')} "
+          f"folders={folders or cfg.get('folders')} new={len(letters)}")
+    return {
+        "fetched": stats.get("fetched", 0),
+        "new": len(letters),
+        "letters": letters,
+        "note": "Анализ не выполнялся: письма только сохранены, задачи не создавались.",
+    }
+
+
 def add_message(payload: dict) -> dict:
     """Ручная вставка сообщения (скопированный текст из любого мессенджера)."""
     body = str(payload.get("body") or "").strip()
@@ -1489,6 +1555,16 @@ class Handler(BaseHTTPRequestHandler):
                     traceback.print_exc()
                     return self._json({"ok": False, "error": f"календарь: {exc}"}, 502)
                 return self._json({"ok": True, "event": result})
+            if path == "/api/internal/tools/fetch-emails":
+                payload = self._body()
+                try:
+                    result = tool_fetch_emails(payload)
+                except RuntimeError as exc:
+                    return self._json({"ok": False, "error": str(exc)}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"почта: {exc}"}, 502)
+                return self._json({"ok": True, **result})
             if path == "/api/export/push":
                 cfg = load_config()
                 if not (cfg.get("calendar_enabled") or cfg.get("tracker_enabled")):

@@ -506,7 +506,7 @@ def imap_since(value: str) -> str:
     try:
         dt = datetime.strptime(value, "%Y-%m-%d")
     except ValueError:
-        raise SystemExit("--since ожидает формат YYYY-MM-DD, получено: %s" % value)
+        raise ValueError("--since ожидает формат YYYY-MM-DD, получено: %s" % value)
     months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
               "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
     return "%02d-%s-%d" % (dt.day, months[dt.month - 1], dt.year)

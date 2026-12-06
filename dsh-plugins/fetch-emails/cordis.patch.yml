@@ -1,0 +1,6 @@
+- insert:
+    - id: asist24-fetch-emails
+      name: '@asist24/dsh-tool-fetch-emails'
+      config:
+        baseUrl: 'https://asist24.ru'
+        tokenEnv: 'ASSIST_TOKEN'
