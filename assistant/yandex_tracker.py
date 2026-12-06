@@ -67,12 +67,15 @@ def queues(token: str, org_id: str, cloud: bool = False) -> list[dict]:
 
 def create_issue(token: str, org_id: str, queue: str, summary: str,
                  description: str = "", deadline: str | None = None,
-                 priority: str | None = None, cloud: bool = False) -> dict:
+                 priority: str | None = None, cloud: bool = False,
+                 assignee: str | None = None) -> dict:
     payload: dict = {"queue": queue, "summary": summary[:250]}
     if description:
         payload["description"] = description[:10000]
     if deadline:
         payload["deadline"] = deadline
+    if assignee:
+        payload["assignee"] = assignee
     if priority in ("low", "normal", "high", "critical"):
         # в организациях набор приоритетов свой; эти есть в стандартном
         mapping = {"low": "minor", "normal": "normal",
@@ -89,3 +92,34 @@ def create_issue(token: str, org_id: str, queue: str, summary: str,
         else:
             raise
     return {"key": data.get("key"), "id": data.get("id"), "url": f"https://tracker.yandex.ru/{data.get('key')}"}
+
+
+def upload_attachment(token: str, org_id: str, issue_key: str, filename: str,
+                      data: bytes, cloud: bool = False) -> bool:
+    """Прикрепляет файл к задаче Трекера (multipart/form-data)."""
+    import uuid
+
+    boundary = "----Asist24" + uuid.uuid4().hex
+    safe = (filename or "file").replace('"', "_")[:100]
+    body = b"".join([
+        f'--{boundary}\r\n'
+        f'Content-Disposition: form-data; name="file"; filename="{safe}"\r\n'
+        f'Content-Type: application/octet-stream\r\n\r\n'.encode("utf-8"),
+        data,
+        f"\r\n--{boundary}--\r\n".encode("utf-8"),
+    ])
+    headers = {
+        "Authorization": f"OAuth {token}",
+        "Content-Type": f"multipart/form-data; boundary={boundary}",
+        "User-Agent": "Asist24/1.0",
+    }
+    if org_id:
+        headers["X-Cloud-Org-ID" if cloud else "X-Org-ID"] = org_id
+    request = urllib.request.Request(
+        f"{BASE}/issues/{issue_key}/attachments", data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.status in (200, 201)
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:300]
+        raise TrackerError(f"вложение не загружено (HTTP {exc.code}): {detail}") from exc

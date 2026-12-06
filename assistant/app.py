@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import imaplib
 import json
 import mimetypes
@@ -80,6 +81,8 @@ DEFAULT_CONFIG = {
     "tracker_org_id": "",
     "tracker_queue": "",
     "tracker_cloud": False,
+    "tracker_assignee": "",
+    "public_url": "https://asist24.ru",
     "last_export_error": "",
     "export_since": "",
     "digest_time": "09:00",
@@ -1149,6 +1152,32 @@ def _export_ref(payload: dict) -> str:
     return "hash:" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
+
+def _attachment_url(att_id: int, ttl: int = 7 * 86400) -> str:
+    """Публичная подписанная ссылка на вложение (для Календаря и описаний)."""
+    cfg = load_config()
+    key = str(cfg.get("token") or "asist24").encode("utf-8")
+    exp = int(time.time()) + ttl
+    sig = hmac.new(key, f"{att_id}:{exp}".encode("utf-8"), hashlib.sha256).hexdigest()[:24]
+    base = str(cfg.get("public_url") or "https://asist24.ru").rstrip("/")
+    return f"{base}/api/attachment?id={att_id}&exp={exp}&sig={sig}"
+
+
+def _payload_attachments(payload: dict) -> list:
+    """Вложения письма/сообщения по msg_id или task_id."""
+    conn = db()
+    msg_id = payload.get("msg_id")
+    if not msg_id and payload.get("task_id"):
+        row = conn.execute("SELECT msg_id FROM tasks WHERE id = ?",
+                           (int(payload["task_id"]),)).fetchone()
+        msg_id = row["msg_id"] if row else None
+    if not msg_id:
+        return []
+    return conn.execute(
+        """SELECT id, filename, path FROM attachments WHERE msg_id = ? AND path != ''""",
+        (int(msg_id),)).fetchall()
+
+
 def tool_create_tracker_issue(payload: dict) -> dict:
     """Идемпотентно создаёт задачу в Трекере; повтор возвращает существующий ключ."""
     cfg = load_config()
@@ -1171,11 +1200,38 @@ def tool_create_tracker_issue(payload: dict) -> dict:
         return {"key": existing["external_id"], "url": existing["url"], "duplicate": True}
 
     token, org_id, _, cloud = _tracker_params(cfg)
+    assignee = str(payload.get("assignee") or cfg.get("tracker_assignee") or "").strip()
+    if not assignee:
+        try:
+            assignee = str(yandex_tracker.ping(token, org_id, cloud=cloud).get("login") or "")
+            if assignee:
+                cfg["tracker_assignee"] = assignee
+                save_config(cfg)
+        except Exception:  # noqa: BLE001
+            assignee = ""
     issue = yandex_tracker.create_issue(
         token, org_id, queue, summary,
         str(payload.get("description") or "")[:10000],
         deadline=payload.get("deadline") or None,
-        priority=payload.get("priority") or None, cloud=cloud)
+        priority=payload.get("priority") or None, cloud=cloud,
+        assignee=assignee or None)
+
+    attached = []
+    for row in _payload_attachments(payload):
+        file_path = DATA / (row["path"] or "")
+        if not row["path"] or not file_path.exists():
+            continue
+        try:
+            yandex_tracker.upload_attachment(
+                token, org_id, issue["key"], row["filename"], file_path.read_bytes(),
+                cloud=cloud)
+            attached.append(row["filename"])
+        except Exception as exc:  # noqa: BLE001
+            print(f"[tracker] вложение {row['filename']}: {exc}")
+    if attached:
+        print(f"[tracker] {issue['key']} вложений: {len(attached)}")
+    issue["attachments"] = attached
+    issue["assignee"] = assignee
 
     conn.execute(
         """INSERT OR IGNORE INTO tool_exports
@@ -1230,8 +1286,11 @@ def tool_create_calendar_event(payload: dict) -> dict:
         href = calendars[0]["href"]
         cfg["calendar_href"] = href
 
+    files = []
+    for row in _payload_attachments(payload):
+        files.append({"name": row["filename"], "url": _attachment_url(int(row["id"]))})
     uid = client.create_event(href, summary, str(payload.get("description") or ""),
-                              moment, duration)
+                              moment, duration, attachments=files)
     event_href = href
     conn.execute(
         """INSERT OR IGNORE INTO tool_exports
@@ -2041,7 +2100,25 @@ class Handler(BaseHTTPRequestHandler):
             return True
         return (self.headers.get("X-Assist-Token") or "").strip() == token
 
+    def _signed_ok(self) -> bool:
+        query = parse_qs(urlparse(self.path).query)
+        try:
+            att_id = int((query.get("id") or ["0"])[0])
+            exp = int((query.get("exp") or ["0"])[0])
+            sig = (query.get("sig") or [""])[0]
+        except (TypeError, ValueError):
+            return False
+        if not att_id or exp < int(time.time()) or not sig:
+            return False
+        cfg = load_config()
+        key = str(cfg.get("token") or "asist24").encode("utf-8")
+        expected = hmac.new(key, f"{att_id}:{exp}".encode("utf-8"),
+                            hashlib.sha256).hexdigest()[:24]
+        return hmac.compare_digest(expected, sig)
+
     def _require_auth(self, path: str) -> bool:
+        if path == "/api/attachment" and self._signed_ok():
+            return True
         protected = path == "/app.apk" or (path.startswith("/api/") and path != "/api/health")
         if protected and not self._authorized():
             self._json({"error": "Требуется токен доступа", "need_token": True}, 401)

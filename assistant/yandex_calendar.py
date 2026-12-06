@@ -148,10 +148,11 @@ class Client:
 
     # ------------------------------------------------------------ события
     def create_event(self, calendar_href: str, summary: str, description: str,
-                     start: datetime, minutes: int = 60, uid: str | None = None) -> str:
+                     start: datetime, minutes: int = 60, uid: str | None = None,
+                     attachments: list | None = None) -> str:
         uid = uid or str(uuid.uuid4())
         end = start + timedelta(minutes=minutes)
-        ics = build_ics(uid, summary, description, start, end)
+        ics = build_ics(uid, summary, description, start, end, attachments)
         base = calendar_href
         if base.startswith(f"https://{HOST}"):
             base = base[len(f"https://{HOST}"):]
@@ -189,8 +190,16 @@ def _utc(moment: datetime) -> str:
 
 
 def build_ics(uid: str, summary: str, description: str,
-              start: datetime, end: datetime) -> str:
+              start: datetime, end: datetime, attachments: list | None = None) -> str:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    files = attachments or []
+    if files:
+        names = ", ".join(str(item.get("name")) for item in files)
+        description = (description or "") + "\n\nФайлы: " + names
+    attach_lines = [
+        f"ATTACH;VALUE=URI:{item.get('url')}"
+        for item in files if item.get("url")
+    ]
     return "\r\n".join([
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
@@ -204,6 +213,7 @@ def build_ics(uid: str, summary: str, description: str,
         f"DTEND:{_utc(end)}",
         f"SUMMARY:{_escape(summary)}",
         f"DESCRIPTION:{_escape(description)}",
+        *attach_lines,
         "TRANSP:OPAQUE",
         "END:VEVENT",
         "END:VCALENDAR",
