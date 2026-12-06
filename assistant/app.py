@@ -1160,7 +1160,7 @@ def _attachment_url(att_id: int, ttl: int = 7 * 86400) -> str:
     exp = int(time.time()) + ttl
     sig = hmac.new(key, f"{att_id}:{exp}".encode("utf-8"), hashlib.sha256).hexdigest()[:24]
     base = str(cfg.get("public_url") or "https://asist24.ru").rstrip("/")
-    return f"{base}/api/attachment?id={att_id}&exp={exp}&sig={sig}"
+    return f"{base}/api/attachment?id={att_id}&exp={exp}&sig={sig}&mode=raw"
 
 
 def _payload_attachments(payload: dict) -> list:
