@@ -82,7 +82,8 @@ def create_issue(token: str, org_id: str, queue: str, summary: str,
         data = _request(token, org_id, "POST", "/issues", payload, cloud=cloud)
     except TrackerError as exc:
         # приоритет может отсутствовать в организации — повторяем без него
-        if "priority" in str(exc) and "priority" in payload:
+        message = str(exc).lower()
+        if ("priority" in message or "приорит" in message) and "priority" in payload:
             payload.pop("priority", None)
             data = _request(token, org_id, "POST", "/issues", payload, cloud=cloud)
         else:
