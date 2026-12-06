@@ -65,7 +65,8 @@ def load_buffer() -> None:
         return
     try:
         data = json.loads(BUFFER_FILE.read_text(encoding="utf-8"))
-        state["messages"] = data.get("messages", [])[-MAX_MESSAGES:]
+        loaded = data.get("messages", [])[-MAX_MESSAGES:]
+        state["messages"] = [item for item in loaded if not item.get("is_group")]
         state["seq"] = int(data.get("seq", len(state["messages"])))
         state["last_ids"] = {int(k): int(v) for k, v in (data.get("last_ids") or {}).items()}
     except Exception as exc:  # noqa: BLE001
@@ -177,6 +178,12 @@ async def poll_messages() -> None:
                 is_group = bool(getattr(entity, "megagroup", False)
                                 or getattr(entity, "broadcast", False)
                                 or type(entity).__name__ in ("Chat", "Channel"))
+                # только личные переписки: группы, каналы, боты и «Избранное» пропускаем
+                if is_group:
+                    continue
+                if type(entity).__name__ == "User" and (
+                        getattr(entity, "bot", False) or getattr(entity, "is_self", False)):
+                    continue
                 chat_last = state["last_ids"].get(entity.id, 0)
                 async for message in client.iter_messages(entity, min_id=chat_last, limit=30):
                     text = (message.raw_text or "").strip()

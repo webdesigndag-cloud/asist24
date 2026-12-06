@@ -1219,6 +1219,10 @@ def telegram_bridge_fetch(cfg: dict) -> dict:
     for item in payload.get("messages", []):
         seq = int(item.get("seq") or 0)
         max_seq = max(max_seq, seq)
+        if item.get("is_group"):
+            continue
+        if item.get("is_group"):
+            continue
         text = str(item.get("text") or "").strip()
         if not text:
             continue
@@ -1340,6 +1344,10 @@ def tool_fetch_whatsapp_messages(payload: dict) -> dict:
     for item in data.get("messages", []):
         seq = int(item.get("seq") or 0)
         max_seq = max(max_seq, seq)
+        if item.get("isGroup"):
+            continue
+        if item.get("isGroup"):
+            continue
         text = str(item.get("text") or "").strip()
         if not text:
             continue

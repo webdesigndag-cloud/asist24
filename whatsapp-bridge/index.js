@@ -110,6 +110,7 @@ async function handleMessage(msg) {
 
     const jid = key.remoteJid;
     const isGroup = jid.endsWith('@g.us');
+    if (isGroup || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) return;
     const chat = await chatTitle(jid);
     const senderName = msg.pushName || (isGroup ? 'участник' : chat);
     const timestamp = Number(msg.messageTimestamp || 0) * 1000 || Date.now();
