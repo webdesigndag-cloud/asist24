@@ -261,7 +261,8 @@ def init_db() -> None:
         "event_end": "TEXT",
     })
     ensure_columns(conn, "attachments", {"pii": "INTEGER DEFAULT 0"})
-    ensure_columns(conn, "messages", {"hidden": "INTEGER DEFAULT 0"})
+    ensure_columns(conn, "messages", {"hidden": "INTEGER DEFAULT 0",
+                                      "thread_key": "TEXT DEFAULT ''"})
     ensure_columns(conn, "tasks", {
         "category": "TEXT DEFAULT 'work'",
         "planned_date": "TEXT",
@@ -276,6 +277,21 @@ def init_db() -> None:
         "exported_at": "TEXT",
         "source": "TEXT DEFAULT 'mail'",
     })
+    conn.execute(
+        """CREATE TRIGGER IF NOT EXISTS trg_messages_thread
+           AFTER INSERT ON messages
+           WHEN NEW.thread_key IS NULL OR NEW.thread_key = ''
+           BEGIN
+             UPDATE messages SET thread_key =
+               CASE WHEN NEW.source = 'mail' THEN 'mail:' || NEW.id
+                    ELSE NEW.source || ':' || COALESCE(NEW.subject, '') END
+             WHERE id = NEW.id;
+           END""")
+    conn.execute(
+        """UPDATE messages SET thread_key =
+             CASE WHEN source = 'mail' THEN 'mail:' || id
+                  ELSE source || ':' || COALESCE(subject, '') END
+           WHERE thread_key IS NULL OR thread_key = ''""")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_tasks_date ON tasks(planned_date, done)")
     # старые задачи получают дату из дедлайна
@@ -585,6 +601,7 @@ def row_to_message(row) -> dict:
         "subject": row["subject"],
         "body": row["body"],
         "folder": row["folder"],
+        "thread_key": (row["thread_key"] if "thread_key" in row.keys() else "") or "",
         "attachments": [a for a in (row["attachments"] or "").split(", ") if a],
         "analyzed": bool(row["analyzed"]),
         "analysis": None,
@@ -635,12 +652,55 @@ def digest(limit: int = 50, source: str | None = None) -> dict:
                   SUM(CASE WHEN analyzed = 0 THEN 1 ELSE 0 END) AS pending
            FROM messages WHERE hidden = 0""").fetchone()
 
+    threads: dict = {}
+    for message in messages:
+        key = message.get("thread_key") or f"{message['source']}:{message.get('sender') or ''}"
+        group = threads.get(key)
+        if not group:
+            title = str(message.get("subject") or message.get("sender") or key)
+            for prefix in ("Telegram: ", "WhatsApp: "):
+                if title.startswith(prefix):
+                    title = title[len(prefix):]
+            group = {
+                "key": key,
+                "source": message["source"],
+                "title": title,
+                "count": 0,
+                "first_ts": message["ts"],
+                "last_ts": message["ts"],
+                "messages": [],
+                "tasks": [],
+                "_task_ids": set(),
+            }
+            threads[key] = group
+        group["count"] += 1
+        group["messages"].append(message)
+        if (message["ts"] or "") < (group["first_ts"] or ""):
+            group["first_ts"] = message["ts"]
+        if (message["ts"] or "") > (group["last_ts"] or ""):
+            group["last_ts"] = message["ts"]
+        for task in message.get("tasks", []):
+            if task["id"] not in group["_task_ids"]:
+                group["_task_ids"].add(task["id"])
+                group["tasks"].append(task)
+
+    thread_list = []
+    for group in threads.values():
+        group["messages"].sort(key=lambda item: item["ts"] or "")
+        group["body"] = "\n\n".join(
+            (item.get("body") or "")[:1500] for item in group["messages"])[:4000]
+        group["message_ids"] = [item["id"] for item in group["messages"]]
+        group.pop("_task_ids", None)
+        thread_list.append(group)
+    thread_list.sort(key=lambda item: item["last_ts"] or "", reverse=True)
+
     return {
         "generated_at": now_iso(),
         "counts": {"messages": counts["total"] or 0,
                    "pending": counts["pending"] or 0,
                    "open_tasks": len(open_tasks)},
         "messages": messages,
+        "threads": thread_list,
         "tasks": open_tasks,
     }
 

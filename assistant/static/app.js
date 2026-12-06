@@ -267,12 +267,52 @@ function renderSummary() {
     </div>`;
 
   const cards = messages.length
-    ? messages.map(messageCard).join('')
+    ? threadsToCards(d)
     : `<div class="empty"><span class="big">📭</span>Писем пока нет.<br>Нажмите ⟳, чтобы проверить почту.</div>`;
 
   $('#view').innerHTML = `${chips}<div id="dialogs-slot"></div>${cards}`;
   loadDialogs();
 }
+
+function threadsToCards(d) {
+  const threads = d.threads && d.threads.length
+    ? d.threads
+    : (d.messages || []).map((msg) => ({
+        key: String(msg.id),
+        source: msg.source,
+        title: msg.subject || msg.sender || '',
+        count: 1,
+        last_ts: msg.ts,
+        body: msg.body,
+        tasks: msg.tasks || [],
+        messages: [msg],
+      }));
+  return threads.map(threadCard).join('');
+}
+
+function threadCard(thread) {
+  const count = thread.count > 1
+    ? `<span class="badge">${thread.count} сообщения</span>` : '';
+  const tasksHtml = (thread.tasks || []).map(taskBlock).join('');
+  const preview = String(thread.body || '').slice(0, 500);
+  return `
+  <article class="card" data-thread="${esc(thread.key)}">
+    <div class="card-head" data-expand>
+      <h3 class="card-title">${esc(thread.title || '(без темы)')}</h3>
+      <div class="meta">
+        <span><span class="source-dot"></span> ${esc(thread.source)}</span>
+        ${count}
+        <span>${fmtDate(thread.last_ts)}</span>
+      </div>
+      <p class="summary">${esc(preview)}</p>
+    </div>
+    <div class="actions">
+      ${tasksHtml ? `<h4>Что нужно сделать</h4>${tasksHtml}` : ''}
+    </div>
+    <div class="body-full">${esc(thread.body || '(пустое сообщение)')}</div>
+  </article>`;
+}
+
 
 function dialogsBlock(list) {
   const items = list.map((dialog) => `
