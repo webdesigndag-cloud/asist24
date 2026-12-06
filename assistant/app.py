@@ -1690,7 +1690,10 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 except Exception as exc:  # noqa: BLE001
                     return self._json({"error": str(exc)}, 502)
+            if path == "/api/dialogs":
+                return self._json(dialogs_list())
             if path == "/api/export/status":
+
                 return self._json(export_status())
             if path == "/api/telegram/status":
                 return self._json(telegram_bridge_status())
@@ -1954,8 +1957,6 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"ok": False, "error": f"уточнение: {exc}"}, 502)
                 return self._json({"ok": True, "dialog": result})
 
-            if path == "/api/dialogs":
-                return self._json(dialogs_list())
             if path == "/api/export/push":
                 cfg = load_config()
                 if not (cfg.get("calendar_enabled") or cfg.get("tracker_enabled")):
