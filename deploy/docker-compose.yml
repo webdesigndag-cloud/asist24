@@ -48,6 +48,7 @@ services:
     environment:
       TG_API_ID: "${TG_API_ID:-}"
       TG_API_HASH: "${TG_API_HASH:-}"
+      TG_INCLUDE_OUT: "${TG_INCLUDE_OUT:-}"
       DATA_DIR: /data
       TZ: "${TZ:-Europe/Moscow}"
     volumes:
