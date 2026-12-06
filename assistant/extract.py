@@ -112,6 +112,35 @@ def _csv_file(data: bytes) -> tuple[str, str]:
     return "", "не удалось прочитать CSV"
 
 
+def _image(data: bytes) -> tuple[str, str]:
+    """OCR изображения: номера картриджей, модели техники, наклейки."""
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+
+    if not shutil.which("tesseract"):
+        return "", "OCR недоступен (нет tesseract)"
+    handle, path = tempfile.mkstemp(suffix=".png")
+    try:
+        with os.fdopen(handle, "wb") as sink:
+            sink.write(data)
+        result = subprocess.run(
+            ["tesseract", path, "stdout", "-l", "rus+eng", "--psm", "6"],
+            capture_output=True, text=True, timeout=90)
+        cleaned = _clean(result.stdout or "")
+        if not cleaned:
+            return "", "на изображении текст не распознан"
+        return cleaned, "изображение, OCR"
+    except Exception as exc:  # noqa: BLE001
+        return "", f"ошибка OCR: {exc}"
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
 def _doc(data: bytes) -> tuple[str, str]:
     # старый бинарный .doc: пробуем грубо вытащить печатный текст
     try:
@@ -144,8 +173,8 @@ def extract_text(filename: str, data: bytes) -> dict:
             text, note = _doc(data)
         elif name.endswith((".zip", ".rar", ".7z")):
             note = "архив — содержимое не разбирается"
-        elif name.endswith((".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff")):
-            note = "изображение — OCR не выполняется"
+        elif name.endswith((".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".webp")):
+            text, note = _image(data)
         else:
             note = "формат не поддерживается"
     except Exception as exc:  # noqa: BLE001

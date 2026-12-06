@@ -35,11 +35,13 @@ API_HASH = os.environ.get("TG_API_HASH", "").strip()
 PORT = int(os.environ.get("PORT", "3002"))
 SESSION_FILE = DATA_DIR / "telegram.session"
 BUFFER_FILE = DATA_DIR / "messages.json"
+MEDIA_DIR = DATA_DIR / "media"
 MAX_MESSAGES = 2000
 # для тестов: пропускать ли собственные сообщения
 INCLUDE_OUT = os.environ.get("TG_INCLUDE_OUT") == "1"
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+MEDIA_DIR.mkdir(parents=True, exist_ok=True)
 
 state = {
     "authorized": False,
@@ -187,7 +189,20 @@ async def poll_messages() -> None:
                 chat_last = state["last_ids"].get(entity.id, 0)
                 async for message in client.iter_messages(entity, min_id=chat_last, limit=30):
                     text = (message.raw_text or "").strip()
-                    if not text or (message.out and not INCLUDE_OUT):
+                    attachments = []
+                    if message.photo or (message.document and str(
+                            getattr(message.document, "mime_type", "") or "").startswith("image/")):
+                        try:
+                            saved = await client.download_media(message, file=str(MEDIA_DIR))
+                            if saved:
+                                attachments.append({"filename": Path(saved).name, "mime": "image/jpeg"})
+                        except Exception as exc:  # noqa: BLE001
+                            print("[tg] фото не скачано:", exc)
+                    if not text and not attachments:
+                        continue
+                    if not text:
+                        text = "[фото]"
+                    if message.out and not INCLUDE_OUT:
                         continue
                     sender = "вы"
                     if message.sender:
@@ -203,6 +218,7 @@ async def poll_messages() -> None:
                         "is_group": is_group,
                         "sender": sender,
                         "text": text[:4000],
+                        "attachments": attachments,
                         "ts": message.date.isoformat(),
                     })
                     state["last_ids"][entity.id] = max(chat_last, message.id)
@@ -297,6 +313,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(state["qr_png"])
+            return
+        if url.path.startswith("/media/"):
+            name = os.path.basename(url.path)
+            file = MEDIA_DIR / name
+            if not file.exists():
+                return json_response(self, 404, {"error": "нет файла"})
+            data = file.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg" if name.lower().endswith((".jpg", ".jpeg")) else "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
             return
         if url.path == "/messages":
             query = parse_qs(url.query)

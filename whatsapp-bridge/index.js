@@ -16,12 +16,13 @@ const pino = require('pino');
 
 const baileys = require('@whiskeysockets/baileys');
 const makeWASocket = baileys.default;
-const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, Browsers } = baileys;
+const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, Browsers, downloadMediaMessage } = baileys;
 
 const DATA_DIR = process.env.DATA_DIR || '/data';
 const PORT = Number(process.env.PORT || 3001);
 const AUTH_DIR = path.join(DATA_DIR, 'auth');
 const MESSAGES_FILE = path.join(DATA_DIR, 'messages.json');
+const MEDIA_DIR = path.join(DATA_DIR, 'media');
 const MAX_MESSAGES = 2000;
 
 const logger = pino({ level: 'warn' });
@@ -40,6 +41,7 @@ const state = {
 
 // ---------------------------------------------------------------- хранилище
 fs.mkdirSync(AUTH_DIR, { recursive: true });
+fs.mkdirSync(MEDIA_DIR, { recursive: true });
 
 function loadMessages() {
   try {
@@ -106,8 +108,24 @@ async function handleMessage(msg) {
     if (!key.remoteJid || key.remoteJid === 'status@broadcast') return;
     if (msg.message && (msg.message.protocolMessage || msg.message.reactionMessage)) return;
 
-    const text = extractText(msg.message).trim();
-    if (!text) return;
+    let text = extractText(msg.message).trim();
+    const attachments = [];
+    const media = msg.message && (msg.message.imageMessage
+      || (msg.message.documentMessage
+          && String(msg.message.documentMessage.mimetype || '').startsWith('image/')));
+    if (media) {
+      try {
+        const buffer = await downloadMediaMessage(msg, 'buffer', {},
+          { logger, reuploadRequest: state.sock.updateMediaMessage });
+        const filename = `${key.id || Date.now()}.jpg`;
+        fs.writeFileSync(path.join(MEDIA_DIR, filename), buffer);
+        attachments.push({ filename, mime: 'image/jpeg' });
+      } catch (error) {
+        console.error('медиа не скачано:', error.message);
+      }
+    }
+    if (!text && !attachments.length) return;
+    if (!text) text = '[фото]';
 
     const jid = key.remoteJid;
     const isGroup = jid.endsWith('@g.us');
@@ -125,6 +143,7 @@ async function handleMessage(msg) {
       isGroup,
       sender: senderName,
       text: text.slice(0, 4000),
+      attachments,
       ts: new Date(timestamp).toISOString(),
     });
     if (state.messages.length > MAX_MESSAGES) {
@@ -266,6 +285,16 @@ const server = http.createServer((req, res) => {
       }
     });
     return;
+  }
+
+  if (url.pathname.startsWith('/media/')) {
+    const name = path.basename(url.pathname);
+    const file = path.join(MEDIA_DIR, name);
+    if (!fs.existsSync(file)) return json(res, 404, { error: 'нет файла' });
+    const ext = name.split('.').pop().toLowerCase();
+    const types = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
+    res.writeHead(200, { 'Content-Type': types[ext] || 'application/octet-stream' });
+    return res.end(fs.readFileSync(file));
   }
 
   if (url.pathname === '/messages') {

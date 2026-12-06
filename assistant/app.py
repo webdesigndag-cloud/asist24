@@ -414,6 +414,42 @@ def _safe_name(filename: str) -> str:
     return name[:120]
 
 
+
+def _import_bridge_media(conn, msg_id: int, source: str, item: dict, cfg: dict) -> str:
+    """Скачивает фото из моста, сохраняет вложение и дописывает OCR в текст."""
+    attachments = item.get("attachments") or []
+    if not attachments:
+        return ""
+    base = _bridge_url(cfg, source) if source in ("telegram", "whatsapp") else ""
+    if not base:
+        return ""
+    saved = 0
+    for attachment in attachments:
+        name = str(attachment.get("filename") or "").strip()
+        if not name:
+            continue
+        try:
+            with urllib.request.urlopen(f"{base}/media/{quote(name)}", timeout=30) as response:
+                data = response.read()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[media] {source}: не скачано {name}: {exc}")
+            continue
+        saved += save_attachments(msg_id, [(name, data)])
+    if not saved:
+        return ""
+    row = conn.execute(
+        """SELECT group_concat(text, ' | ') AS text FROM attachments
+           WHERE msg_id = ? AND text IS NOT NULL AND text != ''""", (msg_id,)).fetchone()
+    ocr = (row["text"] if row else "") or ""
+    ocr = ocr.strip()
+    if ocr:
+        conn.execute(
+            "UPDATE messages SET body = body || ? WHERE id = ?",
+            ("\n\n[Фото, распознано]: " + ocr[:1500], msg_id))
+        conn.commit()
+    return ocr
+
+
 def save_attachments(msg_id: int, attachments: list) -> int:
     """Складывает файлы на диск и извлекает из них текст."""
     if not attachments:
@@ -944,7 +980,10 @@ def whatsapp_fetch(cfg: dict) -> dict:
              f"WhatsApp: {chat}", text, now_iso()))
         added += cur.rowcount
         if cur.rowcount:
-            _match_dialogs(conn, "whatsapp", item.get("chatId"), text, cur.lastrowid)
+            _import_bridge_media(conn, cur.lastrowid, "whatsapp", item, cfg)
+            body = conn.execute("SELECT body FROM messages WHERE id = ?",
+                                (cur.lastrowid,)).fetchone()["body"]
+            _match_dialogs(conn, "whatsapp", item.get("chatId"), body, cur.lastrowid)
     conn.commit()
 
     if max_seq != since:
@@ -1299,7 +1338,10 @@ def telegram_bridge_fetch(cfg: dict) -> dict:
              f"Telegram: {chat}", text, now_iso()))
         added += cur.rowcount
         if cur.rowcount:
-            _match_dialogs(conn, "telegram", item.get("chat_id"), text, cur.lastrowid)
+            _import_bridge_media(conn, cur.lastrowid, "telegram", item, cfg)
+            body = conn.execute("SELECT body FROM messages WHERE id = ?",
+                                (cur.lastrowid,)).fetchone()["body"]
+            _match_dialogs(conn, "telegram", item.get("chat_id"), body, cur.lastrowid)
     conn.commit()
 
     if max_seq != since:
@@ -1341,7 +1383,10 @@ def tool_fetch_telegram_messages(payload: dict) -> dict:
             (ext_id, item.get("ts") or now_iso(), sender, sender,
              f"Telegram: {chat}", text, now_iso()))
         if cur.rowcount:
-            _match_dialogs(conn, "telegram", item.get("chat_id"), text, cur.lastrowid)
+            _import_bridge_media(conn, cur.lastrowid, "telegram", item, cfg)
+            body = conn.execute("SELECT body FROM messages WHERE id = ?",
+                                (cur.lastrowid,)).fetchone()["body"]
+            _match_dialogs(conn, "telegram", item.get("chat_id"), body, cur.lastrowid)
             letters.append({
                 "id": cur.lastrowid,
                 "chat": chat,
@@ -1425,7 +1470,10 @@ def tool_fetch_whatsapp_messages(payload: dict) -> dict:
             (ext_id, item.get("ts") or now_iso(), sender, sender,
              f"WhatsApp: {chat}", text, now_iso()))
         if cur.rowcount:
-            _match_dialogs(conn, "whatsapp", item.get("chatId"), text, cur.lastrowid)
+            _import_bridge_media(conn, cur.lastrowid, "whatsapp", item, cfg)
+            body = conn.execute("SELECT body FROM messages WHERE id = ?",
+                                (cur.lastrowid,)).fetchone()["body"]
+            _match_dialogs(conn, "whatsapp", item.get("chatId"), body, cur.lastrowid)
             letters.append({
                 "id": cur.lastrowid,
                 "chat": chat,
