@@ -261,6 +261,7 @@ def init_db() -> None:
         "event_end": "TEXT",
     })
     ensure_columns(conn, "attachments", {"pii": "INTEGER DEFAULT 0"})
+    ensure_columns(conn, "messages", {"hidden": "INTEGER DEFAULT 0"})
     ensure_columns(conn, "tasks", {
         "category": "TEXT DEFAULT 'work'",
         "planned_date": "TEXT",
@@ -613,10 +614,10 @@ def row_to_message(row) -> dict:
 
 def digest(limit: int = 50, source: str | None = None) -> dict:
     conn = db()
-    query = "SELECT * FROM messages"
+    query = "SELECT * FROM messages WHERE hidden = 0"
     params: list = []
     if source:
-        query += " WHERE source = ?"
+        query += " AND source = ?"
         params.append(source)
     query += " ORDER BY ts DESC LIMIT ?"
     params.append(limit)
@@ -632,7 +633,7 @@ def digest(limit: int = 50, source: str | None = None) -> dict:
     counts = conn.execute(
         """SELECT COUNT(*) AS total,
                   SUM(CASE WHEN analyzed = 0 THEN 1 ELSE 0 END) AS pending
-           FROM messages""").fetchone()
+           FROM messages WHERE hidden = 0""").fetchone()
 
     return {
         "generated_at": now_iso(),
@@ -1649,6 +1650,32 @@ def maintenance() -> dict:
     return {"auto_closed": stale, "reminders": reminder}
 
 
+
+def tool_dismiss_message(payload: dict) -> dict:
+    """Убирает сообщение из сводки: инфо, спам или не требует действия."""
+    ids = payload.get("msg_ids")
+    if ids is None and payload.get("msg_id") is not None:
+        ids = [payload.get("msg_id")]
+    if not isinstance(ids, list):
+        ids = [ids]
+    clean = []
+    for value in ids:
+        try:
+            clean.append(int(value))
+        except (TypeError, ValueError):
+            continue
+    if not clean:
+        raise ValueError("нужен msg_id или msg_ids")
+
+    conn = db()
+    marks = ",".join("?" for _ in clean)
+    cur = conn.execute(
+        f"UPDATE messages SET hidden = 1, analyzed = 1 WHERE id IN ({marks})", clean)
+    conn.commit()
+    print(f"[tool] dismiss_message ids={clean} hidden={cur.rowcount}")
+    return {"hidden": cur.rowcount, "ids": clean}
+
+
 def add_message(payload: dict) -> dict:
     """Ручная вставка сообщения (скопированный текст из любого мессенджера)."""
     body = str(payload.get("body") or "").strip()
@@ -2129,6 +2156,17 @@ class Handler(BaseHTTPRequestHandler):
                     traceback.print_exc()
                     return self._json({"ok": False, "error": f"задача: {exc}"}, 502)
                 return self._json({"ok": True, "task": result})
+
+            if path == "/api/internal/tools/dismiss-message":
+                payload = self._body()
+                try:
+                    result = tool_dismiss_message(payload)
+                except ValueError as exc:
+                    return self._json({"ok": False, "error": str(exc)}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"скрытие: {exc}"}, 502)
+                return self._json({"ok": True, **result})
 
             if path == "/api/export/push":
                 cfg = load_config()

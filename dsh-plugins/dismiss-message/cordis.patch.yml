@@ -1,0 +1,6 @@
+- insert:
+    - id: asist24-dismiss-message
+      name: '@asist24/dsh-tool-dismiss-message'
+      config:
+        baseUrl: 'https://asist24.ru'
+        tokenEnv: 'ASSIST_TOKEN'

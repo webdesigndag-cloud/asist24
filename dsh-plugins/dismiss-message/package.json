@@ -1,0 +1,27 @@
+{
+  "name": "@asist24/dsh-tool-dismiss-message",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "DSH tool: скрыть сообщение из сводки (инфо, спам, не требует действия)",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.5"
+  }
+}
