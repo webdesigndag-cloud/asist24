@@ -1685,7 +1685,11 @@ def tool_create_task(payload: dict) -> dict:
                 task_id = int(sibling["id"])
                 count = conn.execute(
                     "SELECT COUNT(*) FROM task_steps WHERE task_id = ?", (task_id,)).fetchone()[0]
-                if count < 8:
+                duplicate = conn.execute(
+                    """SELECT 1 FROM task_steps
+                       WHERE task_id = ? AND lower(trim(text)) = lower(trim(?))""",
+                    (task_id, text_value[:300])).fetchone()
+                if count < 8 and not duplicate:
                     conn.execute(
                         """INSERT INTO task_steps (task_id, text, done, ord, created_at)
                            VALUES (?, ?, 0, ?, ?)""",
