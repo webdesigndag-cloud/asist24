@@ -194,8 +194,12 @@ def build_ics(uid: str, summary: str, description: str,
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     files = attachments or []
     if files:
-        names = ", ".join(str(item.get("name")) for item in files)
-        description = (description or "") + "\n\nФайлы: " + names
+        lines = []
+        for item in files:
+            name = str(item.get("name") or "файл")
+            url = str(item.get("url") or "")
+            lines.append(f"- {name}: {url}" if url else f"- {name}")
+        description = (description or "") + "\n\nФайлы из письма:\n" + "\n".join(lines)
     attach_lines = [
         f"ATTACH;VALUE=URI:{item.get('url')}"
         for item in files if item.get("url")
