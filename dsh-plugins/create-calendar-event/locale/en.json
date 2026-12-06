@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Create calendar event",
+    "description": "Creates an idempotent event in Yandex Calendar through Asist24 and returns its UID.",
+    "detail": "docs/DETAIL.md"
+  }
+}
