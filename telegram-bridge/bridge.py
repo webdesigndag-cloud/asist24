@@ -177,7 +177,7 @@ async def poll_messages() -> None:
                                 or type(entity).__name__ in ("Chat", "Channel"))
                 async for message in client.iter_messages(entity, min_id=state["last_id"], limit=30):
                     text = (message.raw_text or "").strip()
-                    if not text:
+                    if not text or message.out:
                         continue
                     sender = "вы"
                     if message.sender:
@@ -197,6 +197,8 @@ async def poll_messages() -> None:
                     })
                     state["last_id"] = max(state["last_id"], message.id)
 
+            print(f"[tg] цикл: диалогов={len(dialogs)}, новых={len(collected)}, "
+                  f"last_id={state['last_id']}")
             if collected:
                 collected.sort(key=lambda item: item["ts"])
                 for item in collected:
