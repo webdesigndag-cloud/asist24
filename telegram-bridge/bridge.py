@@ -36,6 +36,8 @@ PORT = int(os.environ.get("PORT", "3002"))
 SESSION_FILE = DATA_DIR / "telegram.session"
 BUFFER_FILE = DATA_DIR / "messages.json"
 MAX_MESSAGES = 2000
+# для тестов: пропускать ли собственные сообщения
+INCLUDE_OUT = os.environ.get("TG_INCLUDE_OUT") == "1"
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -177,7 +179,7 @@ async def poll_messages() -> None:
                                 or type(entity).__name__ in ("Chat", "Channel"))
                 async for message in client.iter_messages(entity, min_id=state["last_id"], limit=30):
                     text = (message.raw_text or "").strip()
-                    if not text or message.out:
+                    if not text or (message.out and not INCLUDE_OUT):
                         continue
                     sender = "вы"
                     if message.sender:
