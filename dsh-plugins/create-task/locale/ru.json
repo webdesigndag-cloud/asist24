@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Создание задачи",
+    "description": "Идемпотентно создаёт задачу в базе Asist24 — она видна в PWA и Android.",
+    "detail": "docs/DETAIL.md"
+  }
+}

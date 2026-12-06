@@ -1,0 +1,6 @@
+- insert:
+    - id: asist24-create-task
+      name: '@asist24/dsh-tool-create-task'
+      config:
+        baseUrl: 'https://asist24.ru'
+        tokenEnv: 'ASSIST_TOKEN'

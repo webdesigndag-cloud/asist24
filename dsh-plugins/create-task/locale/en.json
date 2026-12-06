@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Create task",
+    "description": "Creates an idempotent task in the Asist24 database shown in PWA and Android.",
+    "detail": "docs/DETAIL.md"
+  }
+}

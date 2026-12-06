@@ -1515,6 +1515,130 @@ def tool_analyze_heuristic(payload: dict) -> dict:
     return result
 
 
+
+def tool_create_task(payload: dict) -> dict:
+    """Создаёт задачу в базе Asist24 (её видит PWA и Android)."""
+    text_value = str(payload.get("text") or "").strip()
+    if not text_value:
+        raise ValueError("text обязателен")
+    planned = str(payload.get("date") or "").strip() or None
+    if planned:
+        try:
+            datetime.strptime(planned, "%Y-%m-%d")
+        except ValueError as exc:
+            raise ValueError("date должен быть YYYY-MM-DD") from exc
+    priority = str(payload.get("priority") or "normal")
+    if priority not in ("low", "normal", "high", "critical"):
+        priority = "normal"
+    category = str(payload.get("category") or "work")
+    steps_raw = payload.get("steps") or []
+    if isinstance(steps_raw, str):
+        steps_raw = [line.strip("-• \t") for line in steps_raw.splitlines() if line.strip()]
+    steps = steps_raw
+    msg_id = payload.get("msg_id")
+    source = str(payload.get("source") or "agent")
+
+    ref = _export_ref(payload)
+    conn = db()
+    existing = conn.execute(
+        "SELECT id FROM tool_exports WHERE kind = 'task' AND ref_key = ?", (ref,)).fetchone()
+    if existing:
+        row = conn.execute("SELECT id FROM tasks WHERE id = ?",
+                           (int(existing["external_id"]),)).fetchone()
+        if row:
+            print(f"[tool] create_task ref={ref} -> #{row['id']} (повтор)")
+            return {"task_id": row["id"], "duplicate": True}
+
+    cur = conn.execute(
+        """INSERT INTO tasks (msg_id, text, planned_date, start_time, priority,
+                              category, source, done, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)""",
+        (msg_id, text_value[:500], planned,
+         str(payload.get("time") or "") or None, priority, category, source, now_iso()))
+    task_id = cur.lastrowid
+    for index, step in enumerate(steps[:8]):
+        step_text = str(step).strip()
+        if not step_text:
+            continue
+        conn.execute(
+            """INSERT INTO task_steps (task_id, text, done, position)
+               VALUES (?, ?, 0, ?)""", (task_id, step_text[:300], index))
+    if msg_id:
+        conn.execute("UPDATE messages SET analyzed = 1 WHERE id = ?", (msg_id,))
+    conn.execute(
+        """INSERT OR IGNORE INTO tool_exports (kind, ref_key, external_id, url, created_at)
+           VALUES ('task', ?, ?, '', ?)""",
+        (ref, str(task_id), now_iso()))
+    conn.commit()
+    print(f"[tool] create_task ref={ref} -> #{task_id} date={planned} priority={priority}")
+    return {"task_id": task_id, "duplicate": False}
+
+
+def tracker_sync(limit: int = 40) -> dict:
+    """Закрывает задачи Asist24, если связанный issue в Трекере закрыт."""
+    cfg = load_config()
+    if not cfg.get("tracker_token"):
+        return {"checked": 0, "closed": 0, "skipped": "нет токена Трекера"}
+    token, org_id, queue, cloud = _tracker_params(cfg)
+    conn = db()
+    rows = conn.execute(
+        """SELECT id, tracker_key FROM tasks
+           WHERE done = 0 AND tracker_key IS NOT NULL AND tracker_key != ''
+           ORDER BY id DESC LIMIT ?""", (limit,)).fetchall()
+    closed = 0
+    for row in rows:
+        try:
+            issue = yandex_tracker._request(
+                token, org_id, "GET", f"/issues/{row['tracker_key']}", cloud=cloud)
+            status = (issue.get("status") or {})
+            key = str(status.get("key") or "")
+            if key in ("closed", "resolved", "cancelled") or status.get("isFinal"):
+                conn.execute("UPDATE tasks SET done = 1 WHERE id = ?", (row["id"],))
+                conn.execute("UPDATE task_steps SET done = 1 WHERE task_id = ?", (row["id"],))
+                closed += 1
+        except Exception:  # noqa: BLE001
+            continue
+    conn.commit()
+    if closed:
+        print(f"[tracker] закрыто задач по статусу issue: {closed}")
+    return {"checked": len(rows), "closed": closed}
+
+
+def maintenance() -> dict:
+    """Автозакрытие просроченных задач и напоминания по дедлайнам."""
+    cfg = load_config()
+    conn = db()
+    days = int(cfg.get("auto_close_days") or 7)
+    stale = conn.execute(
+        """UPDATE tasks SET done = 1
+           WHERE done = 0 AND planned_date IS NOT NULL
+             AND planned_date < date('now', ?)""",
+        (f"-{days} days",)).rowcount
+    conn.commit()
+
+    reminder = {"sent": 0}
+    if cfg.get("reminders_enabled", True):
+        rows = conn.execute(
+            """SELECT id, text, planned_date FROM tasks
+               WHERE done = 0 AND planned_date IN (date('now'), date('now', '+1 day'))
+               ORDER BY planned_date, id LIMIT 10""").fetchall()
+        if rows:
+            lines = ["Напоминание Asist24:"]
+            for row in rows:
+                lines.append(f"• {row['planned_date']}: {row['text'][:80]}")
+            message = "\n".join(lines)
+            target = str(cfg.get("reminder_chat") or "").strip()
+            if target:
+                try:
+                    _send_to_bridge(cfg, "telegram", target, message)
+                    reminder["sent"] = len(rows)
+                except Exception as exc:  # noqa: BLE001
+                    reminder["error"] = str(exc)
+    if stale:
+        print(f"[maintenance] автозакрыто просроченных: {stale}")
+    return {"auto_closed": stale, "reminders": reminder}
+
+
 def add_message(payload: dict) -> dict:
     """Ручная вставка сообщения (скопированный текст из любого мессенджера)."""
     body = str(payload.get("body") or "").strip()
@@ -1985,6 +2109,17 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"ok": False, "error": f"эвристика: {exc}"}, 502)
                 return self._json({"ok": True, "analysis": result})
 
+            if path == "/api/internal/tools/create-task":
+                payload = self._body()
+                try:
+                    result = tool_create_task(payload)
+                except ValueError as exc:
+                    return self._json({"ok": False, "error": str(exc)}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"задача: {exc}"}, 502)
+                return self._json({"ok": True, "task": result})
+
             if path == "/api/export/push":
                 cfg = load_config()
                 if not (cfg.get("calendar_enabled") or cfg.get("tracker_enabled")):
@@ -2095,6 +2230,11 @@ def scheduler_loop(stop: threading.Event):
                     whatsapp_fetch(cfg)
                 except Exception as exc:  # noqa: BLE001
                     print(f"[whatsapp] {exc}")
+            if cfg.get("tracker_token"):
+                try:
+                    tracker_sync()
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[tracker] sync: {exc}")
             target = str(cfg.get("digest_time") or "09:00")
             now = datetime.now()
             today = now.date().isoformat()
@@ -2103,6 +2243,10 @@ def scheduler_loop(stop: threading.Event):
                     and cfg.get("login") and cfg.get("password")):
                 print(f"[scheduler] утренняя сводка {target}")
                 refresh(cfg)
+                try:
+                    maintenance()
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[maintenance] {exc}")
                 cfg["last_digest_date"] = today
                 save_config(cfg)
         except Exception:
