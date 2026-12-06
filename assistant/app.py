@@ -77,6 +77,7 @@ DEFAULT_CONFIG = {
     "tracker_queue": "",
     "tracker_cloud": False,
     "last_export_error": "",
+    "export_since": "",
     "digest_time": "09:00",
     "last_digest_date": "",
     "deepseek_key": "",
@@ -933,11 +934,17 @@ def export_task(conn, cfg: dict, task_row) -> dict:
 
 def export_pending(cfg: dict, limit: int = 30) -> dict:
     conn = db()
-    rows = conn.execute(
-        """SELECT * FROM tasks
-           WHERE done = 0 AND planned_date IS NOT NULL
-             AND (cal_uid IS NULL OR tracker_key IS NULL)
-           ORDER BY planned_date, id LIMIT ?""", (limit,)).fetchall()
+    since = str(cfg.get("export_since") or "").strip()
+    query = """SELECT * FROM tasks
+               WHERE done = 0 AND planned_date IS NOT NULL
+                 AND (cal_uid IS NULL OR tracker_key IS NULL)"""
+    params: list = []
+    if since:
+        query += " AND created_at >= ?"
+        params.append(since)
+    query += " ORDER BY planned_date, id LIMIT ?"
+    params.append(limit)
+    rows = conn.execute(query, params).fetchall()
     pushed, errors = 0, []
     for row in rows:
         report = export_task(conn, cfg, row)
@@ -1258,6 +1265,9 @@ class Handler(BaseHTTPRequestHandler):
                                       ("imap_port", 65535)):
                     if number in payload and payload[number] not in (None, ""):
                         cfg[number] = max(1, min(upper, int(payload[number])))
+                if (cfg.get("calendar_enabled") or cfg.get("tracker_enabled")) \
+                        and not cfg.get("export_since"):
+                    cfg["export_since"] = now_iso()
                 save_config(cfg)
                 apply_llm_env(cfg)
                 return self._json({"ok": True,

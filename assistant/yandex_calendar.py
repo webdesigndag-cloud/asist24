@@ -73,6 +73,17 @@ class Client:
         conn.close()
         return result
 
+
+    def _absolute(self, href: str) -> str:
+        """CalDAV отдаёт относительные пути — приводим к полному URL."""
+        if not href:
+            return href
+        if href.startswith("http://") or href.startswith("https://"):
+            return href
+        if not href.startswith("/"):
+            href = "/" + href
+        return f"https://{HOST}{href}"
+
     # ------------------------------------------------------------ discovery
     def calendars(self) -> list[dict]:
         status, _, data = self._request(
@@ -83,7 +94,8 @@ class Client:
         if not principal:
             raise CalendarError("не удалось определить principal (проверьте логин/пароль)")
 
-        status, _, data = self._request("PROPFIND", principal, PROPFIND_HOME.encode())
+        status, _, data = self._request("PROPFIND", self._absolute(principal),
+                                       PROPFIND_HOME.encode())
         if status not in (207, 200):
             raise CalendarError(self._explain(status, data))
         home = self._find_href(data, "calendar-home-set")
@@ -91,7 +103,7 @@ class Client:
             raise CalendarError("не удалось найти calendar-home-set")
 
         status, _, data = self._request(
-            "PROPFIND", home, PROPFIND_CALENDARS.encode(), {"Depth": "1"})
+            "PROPFIND", self._absolute(home), PROPFIND_CALENDARS.encode(), {"Depth": "1"})
         if status not in (207, 200):
             raise CalendarError(self._explain(status, data))
 
@@ -111,12 +123,18 @@ class Client:
 
     @staticmethod
     def _find_href(data: bytes, tag: str) -> str | None:
+        """Ищет href у элемента по локальному имени (пространства имён разные)."""
         try:
             root = ET.fromstring(data)
         except ET.ParseError:
             return None
-        node = root.find(f".//d:{tag}/d:href", NS)
-        return node.text.strip() if node is not None and node.text else None
+        for element in root.iter():
+            if element.tag.split("}")[-1] != tag:
+                continue
+            for child in element:
+                if child.tag.split("}")[-1] == "href" and child.text:
+                    return child.text.strip()
+        return None
 
     @staticmethod
     def _explain(status: int, data: bytes) -> str:
@@ -134,9 +152,12 @@ class Client:
         uid = uid or str(uuid.uuid4())
         end = start + timedelta(minutes=minutes)
         ics = build_ics(uid, summary, description, start, end)
-        href = calendar_href.rstrip("/") + "/" + uid + ".ics"
+        base = calendar_href
+        if base.startswith(f"https://{HOST}"):
+            base = base[len(f"https://{HOST}"):]
+        href = base.rstrip("/") + "/" + uid + ".ics"
         status, _, data = self._request(
-            "PUT", f"https://{HOST}{href}", ics.encode("utf-8"),
+            "PUT", self._absolute(href), ics.encode("utf-8"),
             {"Content-Type": "text/calendar; charset=utf-8",
              "If-None-Match": "*"})
         if status not in (200, 201, 204):
