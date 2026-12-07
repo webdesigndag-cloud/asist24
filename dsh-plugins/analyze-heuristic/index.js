@@ -54,4 +54,41 @@ export function apply(ctx, config = {}) {
       return data.analysis;
     },
   })));
+
+  ctx.effect(() => ctx.tools.register(defineTool({
+    name: 'get_pending_messages',
+    description:
+      'Возвращает неразобранные сообщения из базы Asist24 (бэклог), самые новые первыми. ' +
+      'Используй в начале каждого запуска: если есть необработанные — разбери их, ' +
+      'создай задачи или удали как информационный шум.',
+    parameters: {
+      limit: { type: 'integer', description: 'Сколько сообщений вернуть, 1–30 (по умолчанию 10)' },
+    },
+    output: {
+      schema: { type: 'json' },
+      render: (_args, value) => {
+        if (!value || !Array.isArray(value.messages)) {
+          return [{ type: 'text', text: 'бэклог недоступен' }];
+        }
+        const lines = [`неразобрано всего: ${value.pending_total}, показано: ${value.messages.length}`];
+        for (const item of value.messages) {
+          lines.push(`#${item.id} [${item.source}] ${item.chat}: ${String(item.text).slice(0, 120)}`);
+        }
+        return [{ type: 'text', text: lines.join('\n') }];
+      },
+    },
+    async execute(args, exec) {
+      const token = process.env[tokenEnv] || process.env.ASSIST_TOKEN || '';
+      if (!token) throw new Error(`не задан токен доступа Asist24 (${tokenEnv})`);
+      const response = await fetch(`${baseUrl}/api/internal/tools/pending-messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(args),
+        signal: exec && exec.signal,
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
+      return data;
+    },
+  })));
 }

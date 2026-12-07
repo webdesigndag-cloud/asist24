@@ -2023,6 +2023,40 @@ def backfill_dialog_answers() -> int:
     return matched
 
 
+
+def tool_get_pending_messages(payload: dict) -> dict:
+    """Неразобранные сообщения из базы (бэклог), самые новые первыми."""
+    try:
+        limit = int(payload.get("limit") or 10)
+    except (TypeError, ValueError):
+        limit = 10
+    limit = max(1, min(30, limit))
+
+    conn = db()
+    rows = conn.execute(
+        """SELECT id, source, ts, sender, subject, body, thread_key
+           FROM messages WHERE analyzed = 0
+           ORDER BY id DESC LIMIT ?""", (limit,)).fetchall()
+    items = []
+    for row in rows:
+        attachments = [a["filename"] for a in conn.execute(
+            "SELECT filename FROM attachments WHERE msg_id = ?", (row["id"],))]
+        items.append({
+            "id": row["id"],
+            "source": row["source"],
+            "date": row["ts"],
+            "sender": row["sender"],
+            "chat": row["subject"],
+            "thread_key": row["thread_key"] or "",
+            "text": (row["body"] or "")[:1500],
+            "attachments": attachments,
+        })
+    total = conn.execute(
+        "SELECT COUNT(*) FROM messages WHERE analyzed = 0").fetchone()[0]
+    print(f"[tool] get_pending_messages -> {len(items)} из {total}")
+    return {"pending_total": total, "messages": items}
+
+
 def tool_get_dialogs(payload: dict) -> dict:
     """Отдаёт диалоги агенту: ожидающие ответа или уже отвеченные."""
     backfill_dialog_answers()
@@ -2615,6 +2649,15 @@ class Handler(BaseHTTPRequestHandler):
                     traceback.print_exc()
                     return self._json({"ok": False, "error": f"диспетчер: {exc}"}, 502)
                 return self._json({"ok": True, "ticket": result})
+
+            if path == "/api/internal/tools/pending-messages":
+                payload = self._body()
+                try:
+                    result = tool_get_pending_messages(payload)
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"бэклог: {exc}"}, 502)
+                return self._json({"ok": True, **result})
 
             if path == "/api/export/push":
                 cfg = load_config()
