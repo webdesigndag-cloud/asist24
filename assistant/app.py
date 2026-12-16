@@ -1626,6 +1626,15 @@ def _send_to_bridge(cfg: dict, messenger: str, chat_id, text: str) -> dict:
 
 def _match_dialogs(conn, messenger: str, chat_id, text: str, msg_id: int | None) -> int:
     """Закрывает открытые диалоги этого чата ответом."""
+    filler = {"здравствуйте", "привет", "добрый день", "доброе утро", "добрый вечер",
+              "спасибо", "ок", "окей", "хорошо", "понял", "поняла", "сейчас",
+              "да", "нет", "ага", "угу", "+"}
+    words = "".join(ch for ch in (text or "").lower() if ch.isalnum() or ch.isspace())
+    stripped = " ".join(words.split())
+    if not stripped or stripped in filler or (len(stripped) < 25 and
+            any(stripped.startswith(word) for word in ("здравствуй", "привет", "добрый", "спасибо"))):
+        print(f"[dialog] сообщение «{(text or '')[:40]}» — приветствие, не ответ")
+        return 0
     row = conn.execute(
         """SELECT id FROM dialogs
            WHERE messenger = ? AND chat_id = ? AND status = 'pending'
@@ -1655,9 +1664,20 @@ def tool_send_clarification(payload: dict) -> dict:
     if not question:
         raise ValueError("question обязателен")
 
+    conn = db()
+    duplicate = conn.execute(
+        """SELECT id FROM dialogs
+           WHERE messenger = ? AND chat_id = ? AND status = 'pending'
+             AND created_at >= datetime('now', '-1 day')
+           ORDER BY id DESC LIMIT 1""",
+        (messenger, str(chat_id))).fetchone()
+    if duplicate:
+        print(f"[tool] send_clarification: уже открыт вопрос #{duplicate['id']} для {chat_id}")
+        return {"dialog_id": duplicate["id"], "status": "pending", "duplicate": True,
+                "messenger": messenger}
+
     result = _send_to_bridge(cfg, messenger, chat_id, question)
 
-    conn = db()
     cur = conn.execute(
         """INSERT INTO dialogs (original_msg_id, messenger, chat_id, question,
                                 status, created_at)
