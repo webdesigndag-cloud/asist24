@@ -2450,15 +2450,21 @@ class Handler(BaseHTTPRequestHandler):
                             "imap_host", "imap_connect_host", "imap_tls",
                             "whatsapp_url", "calendar_login", "calendar_password",
                             "calendar_href", "tracker_token", "tracker_org_id",
-                            "tracker_queue"):
+                            "tracker_queue", "dispatcher_url", "dispatcher_login",
+                            "dispatcher_password", "dispatcher_token", "dispatcher_department",
+                            "dispatcher_path", "dispatcher_auth_header", "dispatcher_auth_scheme",
+                            "dispatcher_health_path", "dispatcher_field_map",
+                            "tracker_assignee", "public_url"):
                     if key in payload and payload[key] is not None:
                         cfg[key] = str(payload[key]).strip()
                 for flag in ("telegram_enabled", "auto_plan", "whatsapp_enabled",
-                             "calendar_enabled", "tracker_enabled", "tracker_cloud"):
+                             "calendar_enabled", "tracker_enabled", "tracker_cloud",
+                             "dispatcher_enabled"):
                     if flag in payload:
                         cfg[flag] = bool(payload[flag])
                 for number, upper in (("limit", 500), ("max_per_day", 50),
-                                      ("imap_port", 65535)):
+                                      ("imap_port", 65535), ("dispatcher_department_id", 100000),
+                                      ("procurement_quantity", 1000), ("dispatcher_timeout", 600)):
                     if number in payload and payload[number] not in (None, ""):
                         cfg[number] = max(1, min(upper, int(payload[number])))
                 if (cfg.get("calendar_enabled") or cfg.get("tracker_enabled")) \
