@@ -18,10 +18,19 @@ last=${last:-0}
 
 prompt_file=/opt/asist24-agent/prompt-chats.txt
 mode="только чаты"
+mailflag="chats"
 if [ $((now - last)) -ge "$MAIL_INTERVAL" ]; then
   prompt_file=/opt/asist24-agent/prompt.txt
   mode="почта + чаты"
+  mailflag="mail"
   echo "$now" > "$STAMP"
+fi
+
+# Дешёвая предпроверка без LLM: забрать новое из источников и посмотреть,
+# есть ли неразобранные сообщения или отвеченные диалоги.
+if ! python3 /opt/asist24-agent/precheck.py "$mailflag"; then
+  echo "===== $(date -Is) пропуск: нечего обрабатывать ($mode) ====="
+  exit 0
 fi
 
 echo "===== $(date -Is) запуск агента ($mode) ====="
