@@ -2466,7 +2466,8 @@ class Handler(BaseHTTPRequestHandler):
                                       ("imap_port", 65535), ("dispatcher_department_id", 100000),
                                       ("procurement_quantity", 1000), ("dispatcher_timeout", 600)):
                     if number in payload and payload[number] not in (None, ""):
-                        cfg[number] = max(1, min(upper, int(payload[number])))
+                        low = 0 if number == "dispatcher_department_id" else 1
+                        cfg[number] = max(low, min(upper, int(payload[number])))
                 if (cfg.get("calendar_enabled") or cfg.get("tracker_enabled")) \
                         and not cfg.get("export_since"):
                     cfg["export_since"] = now_iso()
