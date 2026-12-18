@@ -3221,8 +3221,7 @@ def tool_get_chat_context(payload: dict) -> dict:
         """SELECT ticket_kind, number, last_status_name, closed, created_at FROM ticket_tracking
            WHERE chat_id=? ORDER BY id DESC LIMIT 10""", (chat_id,))]
     memories = [dict(r) for r in conn.execute(
-        "SELECT key, value FROM memories WHERE key LIKE ? OR value LIKE ? ORDER BY updated_at DESC LIMIT 10",
-        (f"%{chat_id}%", f"%{chat_id}%"))]
+        "SELECT key, value FROM memories ORDER BY updated_at DESC LIMIT 10")]
     print(f"[tool] get_chat_context chat={chat_id} dialogs={len(dialogs)} messages={len(messages)} tasks={len(tasks)} tickets={len(tickets)}")
     return {"chat_id": chat_id, "messenger": messenger, "person": person,
             "dialogs": dialogs, "messages": messages, "tasks": tasks, "escalations": escs,
