@@ -286,8 +286,18 @@ def create_cartridge_request(cfg: dict, *, room: str, model: str,
         "description": description[:500],
     }
     if not equipment:
+        label = department_name(cfg, dept_id)
+        dept_printers = [str(p.get("modelName") or "") for p in references(cfg).get("printers", [])
+                         if int(p.get("departmentId") or 0) == int(dept_id)]
+        if not dept_printers:
+            raise DispatcherError(
+                f"в отделе «{label}» (кабинет «{room}») в реестре ITSM нет ни одного принтера. "
+                f"Модель и фото уточнять бесполезно: принтер нужно добавить в реестр оборудования ITSM "
+                f"(это делает администратор). Сообщи об этом пользователю и НЕ задавай повторный вопрос "
+                f"про модель или фото наклейки.")
         raise DispatcherError(
-            "принтер не найден в реестре подразделения — уточните модель/кабинет")
+            f"принтер не найден в реестре отдела «{label}» — уточните модель/кабинет. "
+            f"Принтеры отдела: {', '.join(dept_printers)}")
     data = _api(cfg, "POST", "/api/cartridge-requests", payload)
     result = _created(data, "cartridge")
     result["url"] = f"{_base(cfg)}/CartridgeRequests/Details/{result['id']}"
