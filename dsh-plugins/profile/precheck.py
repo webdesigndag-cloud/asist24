@@ -42,6 +42,16 @@ def main():
             result["escalations_resolved"] = len(((retry.get("result") or {}).get("resolved")) or [])
         except Exception as exc:  # noqa: BLE001
             result["escalations_error"] = str(exc)[:200]
+        try:
+            pr = call("/api/internal/tools/proactive-tick", {})
+            result["proactive"] = pr.get("result") or {}
+        except Exception as exc:  # noqa: BLE001
+            result["proactive_error"] = str(exc)[:200]
+        try:
+            st = call("/api/internal/tools/check-ticket-statuses", {})
+            result["ticket_statuses_changed"] = (st.get("result") or {}).get("changed", 0)
+        except Exception as exc:  # noqa: BLE001
+            result["ticket_statuses_error"] = str(exc)[:200]
     except Exception as exc:  # noqa: BLE001
         print(json.dumps({"error": str(exc), "action": "run"}, ensure_ascii=False))
         return 0

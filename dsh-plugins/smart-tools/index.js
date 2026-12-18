@@ -100,11 +100,52 @@ export function apply(ctx, config = {}) {
         if (value.escalations && value.escalations.length) {
           lines.push('Эскалации: ' + value.escalations.map((e) => `#${e.id} [${e.status}] ${e.reason}`).join('; '));
         }
+        if (value.tickets && value.tickets.length) {
+          lines.push('Заявки: ' + value.tickets.map((t) => `${t.number} [${t.last_status_name || 'новая'}]${t.closed ? ' (закрыта)' : ''}`).join('; '));
+        }
         return [{ type: 'text', text: lines.join('\n') }];
       },
     },
     async execute(args, exec) {
       return await call('chat-context', args, exec && exec.signal);
+    },
+  })));
+
+  ctx.effect(() => ctx.tools.register(defineTool({
+    name: 'remember',
+    description:
+      'Запомнить устойчивый факт (соответствие «кабинет → отдел», как люди называют вещи). ' +
+      'НЕ записывай сюда «сотрудник X работает в отделе Y»: люди обращаются по разным отделам, их переводят.',
+    parameters: {
+      key: { type: 'string', description: 'Ключ факта, например «кабинет Бухгалтерия»' },
+      value: { type: 'string', description: 'Значение, например «отдел Офис, Дахадаева 66, 2 этаж»' },
+    },
+    output: {
+      schema: { type: 'json' },
+      render: (_args, value) => [{ type: 'text', text: `Запомнил: ${value.key} → ${value.value}` }],
+    },
+    async execute(args, exec) {
+      return await call('remember', { key: args.key, value: args.value }, exec && exec.signal);
+    },
+  })));
+
+  ctx.effect(() => ctx.tools.register(defineTool({
+    name: 'recall',
+    description: 'Найти сохранённые факты памяти (по ключу или значению).',
+    parameters: {
+      query: { type: 'string', description: 'Что искать (пусто — последние факты)' },
+    },
+    output: {
+      schema: { type: 'json' },
+      render: (_args, value) => [{
+        type: 'text',
+        text: (value.items && value.items.length)
+          ? value.items.map((i) => `${i.key} → ${i.value}`).join('\n')
+          : 'В памяти ничего не найдено.',
+      }],
+    },
+    async execute(args, exec) {
+      return await call('recall', args, exec && exec.signal);
     },
   })));
 }

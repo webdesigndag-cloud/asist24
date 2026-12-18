@@ -12,6 +12,7 @@ cd /opt/dsh-workspace
 MAIL_INTERVAL=${MAIL_INTERVAL:-1800}
 STAMP=/opt/asist24-agent/last_mail_check
 now=$(date +%s)
+echo "$now" > /opt/asist24-agent/last_heartbeat   # пульс для watchdog
 last=0
 [ -f "$STAMP" ] && last=$(cat "$STAMP" 2>/dev/null || echo 0)
 last=${last:-0}
@@ -30,6 +31,22 @@ fi
 # есть ли неразобранные сообщения или отвеченные диалоги.
 if ! python3 /opt/asist24-agent/precheck.py "$mailflag"; then
   echo "===== $(date -Is) пропуск: нечего обрабатывать ($mode) ====="
+  exit 0
+fi
+
+# Дневной лимит запусков LLM (защита от перерасхода)
+LLM_DAILY_LIMIT=${LLM_DAILY_LIMIT:-300}
+today_utc=$(date -u +%F)
+runs_today=$(grep -c "^===== ${today_utc}T.*запуск агента" /var/log/asist24-agent.log 2>/dev/null || true)
+runs_today=${runs_today:-0}
+if [ "$runs_today" -ge "$LLM_DAILY_LIMIT" ]; then
+  echo "===== $(date -Is) дневной лимит запусков LLM ($runs_today/$LLM_DAILY_LIMIT) — пропуск ====="
+  if [ ! -f "/opt/asist24-agent/budget_notified_$today_utc" ]; then
+    touch "/opt/asist24-agent/budget_notified_$today_utc"
+    curl -s --max-time 20 -X POST https://asist24.ru/api/internal/tools/notify-owner \
+      -H "Content-Type: application/json" -H "Authorization: Bearer ${ASSIST_TOKEN:-}" \
+      -d "{\"text\":\"Asist24: исчерпан дневной лимит запусков LLM ($runs_today/$LLM_DAILY_LIMIT). Новые сообщения не обрабатываются до завтра.\"}" >/dev/null || true
+  fi
   exit 0
 fi
 

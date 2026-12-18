@@ -402,6 +402,27 @@ def _created(data: dict, kind: str) -> dict:
             "url": "", "raw": data}
 
 
+def _list_all(cfg: dict, path: str) -> list:
+    """Все страницы списка заявок ITSM."""
+    out = []
+    page = 1
+    while page <= 10:
+        data = _api(cfg, "GET", f"{path}?page={page}")
+        out.extend(data.get("data") or [])
+        if not (data.get("pagination") or {}).get("hasNext"):
+            break
+        page += 1
+    return out
+
+
+def list_cartridge_requests(cfg: dict) -> list:
+    return _list_all(cfg, "/api/cartridge-requests")
+
+
+def list_procurement_requests(cfg: dict) -> list:
+    return _list_all(cfg, "/api/procurement-requests")
+
+
 def ping(cfg: dict) -> dict:
     ok, reason = enabled(cfg)
     if not ok:

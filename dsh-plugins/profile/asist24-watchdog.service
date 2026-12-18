@@ -1,0 +1,6 @@
+[Unit]
+Description=Asist24 watchdog (heartbeat check)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/asist24-agent/watchdog.py

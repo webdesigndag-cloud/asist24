@@ -1,0 +1,11 @@
+[Unit]
+Description=Asist24 watchdog every 5 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=asist24-watchdog.service
+
+[Install]
+WantedBy=timers.target

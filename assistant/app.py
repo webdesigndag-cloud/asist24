@@ -290,6 +290,34 @@ def init_db() -> None:
         """
     )
 
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS ticket_tracking (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ticket_kind TEXT NOT NULL,
+            number TEXT NOT NULL,
+            chat_id TEXT DEFAULT '',
+            messenger TEXT DEFAULT '',
+            task_id INTEGER,
+            last_status TEXT DEFAULT '',
+            last_status_name TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT,
+            reminded_at TEXT,
+            closed INTEGER DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS agent_state (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE IF NOT EXISTS memories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            key TEXT NOT NULL UNIQUE,
+            value TEXT NOT NULL,
+            source TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        """
+    )
+
     # мягкие миграции: добавляем колонки, если их ещё нет
     added = ensure_columns(conn, "analyses", {
         "theses": "TEXT",
@@ -1878,6 +1906,14 @@ def tool_create_dispatch_ticket(payload: dict) -> dict:
     print(f"[tool] create_dispatch_ticket ref={ref} type={ticket_type} "
           f"-> {result.get('number') or result.get('id')}")
 
+    _chat_t, _mess_t = _chat_from_ticket_payload(payload, conn)
+    try:
+        _track_insert("cartridge" if ticket_type == "cartridge" else "repair",
+                      str(result.get("number") or result.get("id") or ""),
+                      _chat_t, _mess_t, payload.get("task_id"))
+    except Exception as exc:  # noqa: BLE001
+        print(f"[tracking] не удалось записать: {exc}")
+
     # Картридж: проверить остаток и, если на складе нет, заказать закупку (по умолчанию 3 шт.).
     stock = None
     purchase = None
@@ -1908,6 +1944,11 @@ def tool_create_dispatch_ticket(payload: dict) -> dict:
                 purchase = {"number": created.get("number") or created.get("id"),
                             "quantity": qty, "url": created.get("url") or ""}
                 print(f"[tool] create_procurement ref={ref} -> {purchase['number']} x{qty}")
+                try:
+                    _track_insert("procurement", str(purchase["number"] or ""),
+                                  _chat_t, _mess_t, payload.get("task_id"))
+                except Exception as exc2:  # noqa: BLE001
+                    print(f"[tracking] закупка: {exc2}")
             except dispatcher.DispatcherError as exc:
                 purchase_error = str(exc)[:300]
                 print(f"[tool] закупка не создана: {exc}")
@@ -2777,6 +2818,47 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"ok": False, "error": f"контекст: {exc}"}, 502)
                 return self._json({"ok": True, **result})
 
+            if path == "/api/internal/tools/proactive-tick":
+                try:
+                    return self._json({"ok": True, "result": proactive_tick()})
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"проактивность: {exc}"}, 502)
+
+            if path == "/api/internal/tools/check-ticket-statuses":
+                try:
+                    return self._json({"ok": True, "result": check_ticket_statuses()})
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"статусы: {exc}"}, 502)
+
+            if path == "/api/internal/tools/remember":
+                try:
+                    return self._json({"ok": True, "result": tool_remember(self._body())})
+                except ValueError as exc:
+                    return self._json({"ok": False, "error": str(exc)}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"память: {exc}"}, 502)
+
+            if path == "/api/internal/tools/recall":
+                try:
+                    return self._json({"ok": True, **tool_recall(self._body())})
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"память: {exc}"}, 502)
+
+            if path == "/api/internal/tools/notify-owner":
+                try:
+                    body = self._body()
+                    text = str(body.get("text") or "").strip()
+                    if not text:
+                        return self._json({"ok": False, "error": "text обязателен"}, 400)
+                    return self._json({"ok": True, "sent": _notify_owner(text[:3000])})
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"уведомление: {exc}"}, 502)
+
             if path == "/api/internal/tools/retry-escalations":
                 try:
                     return self._json({"ok": True, "result": retry_escalations()})
@@ -3135,9 +3217,16 @@ def tool_get_chat_context(payload: dict) -> dict:
         (chat_id,))]
 
     person = messages[0].get("sender_name") if messages else ""
-    print(f"[tool] get_chat_context chat={chat_id} dialogs={len(dialogs)} messages={len(messages)} tasks={len(tasks)}")
+    tickets = [dict(r) for r in conn.execute(
+        """SELECT ticket_kind, number, last_status_name, closed, created_at FROM ticket_tracking
+           WHERE chat_id=? ORDER BY id DESC LIMIT 10""", (chat_id,))]
+    memories = [dict(r) for r in conn.execute(
+        "SELECT key, value FROM memories WHERE key LIKE ? OR value LIKE ? ORDER BY updated_at DESC LIMIT 10",
+        (f"%{chat_id}%", f"%{chat_id}%"))]
+    print(f"[tool] get_chat_context chat={chat_id} dialogs={len(dialogs)} messages={len(messages)} tasks={len(tasks)} tickets={len(tickets)}")
     return {"chat_id": chat_id, "messenger": messenger, "person": person,
-            "dialogs": dialogs, "messages": messages, "tasks": tasks, "escalations": escs}
+            "dialogs": dialogs, "messages": messages, "tasks": tasks, "escalations": escs,
+            "tickets": tickets, "memories": memories}
 
 
 def _notify_owner(text: str) -> bool:
@@ -3226,6 +3315,215 @@ def _ticket_success_text(result: dict, prefix: str = "") -> str:
     elif stock is not None:
         text += " Картридж есть на складе."
     return text
+
+
+
+
+
+
+# ======== Статусы заявок, проактивные проверки, память ========
+
+def _state_get(key: str, default: str = "") -> str:
+    row = db().execute("SELECT value FROM agent_state WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else default
+
+
+def _state_set(key: str, value: str) -> None:
+    conn = db()
+    conn.execute(
+        "INSERT INTO agent_state(key,value) VALUES (?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+    conn.commit()
+
+
+def _days_since(iso: str) -> float:
+    try:
+        return (datetime.now() - datetime.fromisoformat(str(iso))).total_seconds() / 86400
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def _track_insert(kind: str, number: str, chat_id: str, messenger: str, task_id) -> None:
+    if not number:
+        return
+    conn = db()
+    conn.execute(
+        """INSERT OR IGNORE INTO ticket_tracking
+           (ticket_kind, number, chat_id, messenger, task_id, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?)""",
+        (kind, str(number), chat_id or "", messenger or "", task_id if task_id else None,
+         now_iso(), now_iso()))
+    conn.commit()
+
+
+_TERMINAL_WORDS = ("выполн", "отмен", "закрыт", "отклон", "поставлен", "выдан", "доставлен")
+
+
+def check_ticket_statuses() -> dict:
+    """Следит за статусами созданных заявок (CR/PR), пишет в чат при изменении."""
+    cfg = load_config()
+    ok, reason = dispatcher.enabled(cfg)
+    if not ok:
+        return {"ok": False, "error": reason}
+    conn = db()
+    rows = conn.execute("SELECT * FROM ticket_tracking WHERE closed=0").fetchall()
+    if not rows:
+        return {"checked": 0, "changed": 0}
+    changed = 0
+    for kind, fetch in (("cartridge", dispatcher.list_cartridge_requests),
+                        ("procurement", dispatcher.list_procurement_requests)):
+        current = [r for r in rows if r["ticket_kind"] == kind]
+        if not current:
+            continue
+        try:
+            items = fetch(cfg)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[tracking] {kind} недоступен: {exc}")
+            continue
+        by_number = {str(i.get("requestNumber") or ""): i for i in items}
+        for r in current:
+            item = by_number.get(r["number"])
+            if not item:
+                continue
+            status_name = str(item.get("statusName") or item.get("status") or "")
+            if not status_name or status_name == (r["last_status_name"] or ""):
+                continue
+            prev = r["last_status_name"] or ""
+            conn.execute(
+                "UPDATE ticket_tracking SET last_status_name=?, last_status=?, updated_at=? WHERE id=?",
+                (status_name, str(item.get("status") or ""), now_iso(), r["id"]))
+            changed += 1
+            if prev and r["chat_id"] and r["messenger"]:
+                try:
+                    _send_to_bridge(cfg, r["messenger"], r["chat_id"],
+                                    f"Статус заявки {r['number']}: {status_name}.")
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[tracking] не удалось написать в чат: {exc}")
+            if any(w in status_name.lower() for w in _TERMINAL_WORDS):
+                conn.execute("UPDATE ticket_tracking SET closed=1 WHERE id=?", (r["id"],))
+            # напоминание владельцу: закупка висит на согласовании > 24 ч
+            if kind == "procurement" and "согласован" in status_name.lower() \
+                    and not r["reminded_at"] and _days_since(r["created_at"]) >= 1:
+                _notify_owner(
+                    f"Asist24: закупка {r['number']} висит на согласовании больше суток. "
+                    f"Проверьте, пожалуйста: https://itsm.dana-medical.ru/ProcurementRequests")
+                conn.execute("UPDATE ticket_tracking SET reminded_at=? WHERE id=?", (now_iso(), r["id"]))
+        conn.commit()
+    if changed:
+        print(f"[tracking] статусы изменились: {changed}")
+    return {"checked": len(rows), "changed": changed}
+
+
+def _owner_daily_digest(cfg: dict) -> str:
+    conn = db()
+    today = date.today().isoformat()
+    messages = conn.execute(
+        "SELECT COUNT(*) AS n FROM messages WHERE substr(created_at,1,10)=?", (today,)).fetchone()["n"]
+    tasks = conn.execute(
+        "SELECT COUNT(*) AS n FROM tasks WHERE substr(created_at,1,10)=?", (today,)).fetchone()["n"]
+    dialogs = conn.execute(
+        "SELECT COUNT(*) AS n FROM dialogs WHERE substr(created_at,1,10)=?", (today,)).fetchone()["n"]
+    tickets = conn.execute(
+        "SELECT COUNT(*) AS n FROM ticket_tracking WHERE substr(created_at,1,10)=?", (today,)).fetchone()["n"]
+    open_tasks = conn.execute("SELECT COUNT(*) AS n FROM tasks WHERE done=0").fetchone()["n"]
+    open_escal = conn.execute("SELECT COUNT(*) AS n FROM escalations WHERE status='open'").fetchone()["n"]
+    text = (f"Asist24 — сводка за {today}\n"
+            f"Сообщений за день: {messages}; задач создано: {tasks}; вопросов задано: {dialogs}; "
+            f"заявок в ITSM: {tickets}.\n"
+            f"Открытых задач: {open_tasks}; ждут вашего решения (эскалации): {open_escal}.")
+    if open_escal:
+        for r in conn.execute("SELECT id, chat_id, substr(reason,1,160) AS r FROM escalations WHERE status='open' LIMIT 5"):
+            text += f"\n• #{r['id']} ({r['chat_id']}): {r['r']}"
+    return text
+
+
+def proactive_tick() -> dict:
+    """Проактивность: напоминания по вопросам, низкий остаток, дневная сводка владельцу."""
+    cfg = load_config()
+    conn = db()
+    out = {"reminders": 0, "stock_alert": False, "digest": False}
+    today = date.today().isoformat()
+
+    # 1) Напоминания по вопросам, на которые не ответили 2+ дня; закрываем через 5 дней
+    try:
+        rows = conn.execute(
+            "SELECT id, messenger, chat_id, question, created_at FROM dialogs WHERE status='pending'").fetchall()
+        for r in rows:
+            age = _days_since(r["created_at"])
+            if age >= 5:
+                conn.execute("UPDATE dialogs SET status='expired' WHERE id=?", (r["id"],))
+                continue
+            if age >= 2 and _state_get(f"dialog_reminded:{r['id']}") != "1":
+                try:
+                    _send_to_bridge(cfg, r["messenger"], r["chat_id"],
+                                    "Здравствуйте! Напоминаю про мой вопрос: " + (r["question"] or "")[:500])
+                    _state_set(f"dialog_reminded:{r['id']}", "1")
+                    out["reminders"] += 1
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[proactive] напоминание не отправлено: {exc}")
+        conn.commit()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[proactive] dialogs: {exc}")
+
+    # 2) Низкий остаток на складе — раз в день владельцу
+    if _state_get("last_stock_alert") != today:
+        try:
+            refs = dispatcher.references(cfg)
+            low = [c for c in refs.get("cartridges", []) if c.get("isLowStock")]
+            if low:
+                lines = [f"Asist24: низкий остаток картриджей ({len(low)} моделей):"]
+                for c in low[:15]:
+                    lines.append(f"• {c.get('modelName')} — {c.get('inStock', 0)} шт (мин. {c.get('minimumThreshold', '—')})")
+                if len(low) > 15:
+                    lines.append(f"…и ещё {len(low) - 15}")
+                lines.append("Могу оформить закупку — скажите, какие модели и сколько.")
+                _notify_owner("\n".join(lines))
+                out["stock_alert"] = True
+            _state_set("last_stock_alert", today)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[proactive] stock: {exc}")
+
+    # 3) Дневная сводка владельцу
+    if _state_get("last_daily_digest") != today:
+        try:
+            _notify_owner(_owner_daily_digest(cfg))
+            _state_set("last_daily_digest", today)
+            out["digest"] = True
+        except Exception as exc:  # noqa: BLE001
+            print(f"[proactive] digest: {exc}")
+
+    if out["reminders"] or out["stock_alert"] or out["digest"]:
+        print(f"[proactive] {out}")
+    return out
+
+
+def tool_remember(payload: dict) -> dict:
+    """Запомнить устойчивый факт (не привязывая сотрудника к отделу)."""
+    key = str(payload.get("key") or "").strip()[:200]
+    value = str(payload.get("value") or "").strip()[:1000]
+    if not key or not value:
+        raise ValueError("нужны key и value")
+    conn = db()
+    row = conn.execute("SELECT id FROM memories WHERE key=?", (key,)).fetchone()
+    if row:
+        conn.execute("UPDATE memories SET value=?, updated_at=? WHERE id=?", (value, now_iso(), row["id"]))
+    else:
+        conn.execute("INSERT INTO memories (key, value, source, created_at, updated_at) VALUES (?,?,?,?,?)",
+                     (key, value, str(payload.get("source") or "agent"), now_iso(), now_iso()))
+    conn.commit()
+    print(f"[memory] remember: {key}")
+    return {"key": key, "value": value}
+
+
+def tool_recall(payload: dict) -> dict:
+    query = str(payload.get("query") or "").strip()
+    conn = db()
+    if query:
+        like = f"%{query}%"
+        rows = conn.execute("SELECT key, value, updated_at FROM memories WHERE key LIKE ? OR value LIKE ? ORDER BY updated_at DESC LIMIT 20", (like, like)).fetchall()
+    else:
+        rows = conn.execute("SELECT key, value, updated_at FROM memories ORDER BY updated_at DESC LIMIT 20").fetchall()
+    return {"query": query, "items": [dict(r) for r in rows]}
 
 
 
