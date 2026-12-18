@@ -48,6 +48,8 @@ export function apply(ctx, config = {}) {
       },
       task_id: { type: 'integer', description: 'ID задачи в базе Asist24' },
       msg_id: { type: 'integer', description: 'ID исходного сообщения (для файлов)' },
+      chat_id: { type: 'string', description: 'chat_id чата (например 88622439100435@lid) — для ответа в чат и эскалаций' },
+      messenger: { type: 'string', enum: ['telegram', 'whatsapp'], description: 'Мессенджер, из которого пришла заявка' },
       ref: { type: 'string', description: 'Свой ключ идемпотентности' },
     },
     output: {

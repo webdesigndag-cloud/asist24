@@ -1,0 +1,22 @@
+{
+  "name": "@asist24/dsh-tool-smart-tools",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "DSH tools: search_registry (поиск по справочникам ITSM) и get_chat_context (карточка обращения)",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.5"
+  }
+}

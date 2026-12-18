@@ -37,6 +37,11 @@ def main():
             result["mail"] = int(call("/api/internal/tools/fetch-emails", {"limit": 5}).get("new") or 0)
         result["pending"] = int(call("/api/internal/tools/pending-messages", {"limit": 1}).get("pending_total") or 0)
         result["answered"] = int(call("/api/internal/tools/get-dialogs", {"status": "answered", "limit": 1}).get("count") or 0)
+        try:
+            retry = call("/api/internal/tools/retry-escalations", {})
+            result["escalations_resolved"] = len(((retry.get("result") or {}).get("resolved")) or [])
+        except Exception as exc:  # noqa: BLE001
+            result["escalations_error"] = str(exc)[:200]
     except Exception as exc:  # noqa: BLE001
         print(json.dumps({"error": str(exc), "action": "run"}, ensure_ascii=False))
         return 0

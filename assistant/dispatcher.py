@@ -237,6 +237,12 @@ def rooms_for(cfg: dict, department_id: int) -> list[dict]:
     return data.get("data") or data.get("Data") or []
 
 
+def all_rooms(cfg: dict) -> list[dict]:
+    """Все кабинеты всех отделов (GET /api/reference/rooms без departmentId)."""
+    data = _api(cfg, "GET", "/api/reference/rooms")
+    return data.get("data") or data.get("Data") or []
+
+
 def checked_room(cfg: dict, department_id: int, room: str | None) -> str:
     """Кабинет должен быть в справочнике отдела. Возвращает каноническое название."""
     value = (room or "").strip()

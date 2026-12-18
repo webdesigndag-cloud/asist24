@@ -1,0 +1,6 @@
+- insert:
+    - id: asist24-smart-tools
+      name: '@asist24/dsh-tool-smart-tools'
+      config:
+        baseUrl: 'https://asist24.ru'
+        tokenEnv: 'ASSIST_TOKEN'

@@ -272,6 +272,24 @@ def init_db() -> None:
         """
     )
 
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS escalations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            messenger TEXT DEFAULT '',
+            chat_id TEXT DEFAULT '',
+            payload TEXT NOT NULL,
+            reason TEXT DEFAULT '',
+            status TEXT DEFAULT 'open',
+            created_at TEXT NOT NULL,
+            notified_at TEXT,
+            resolved_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_escalations_status ON escalations(status);
+        """
+    )
+
     # мягкие миграции: добавляем колонки, если их ещё нет
     added = ensure_columns(conn, "analyses", {
         "theses": "TEXT",
@@ -1840,7 +1858,15 @@ def tool_create_dispatch_ticket(payload: dict) -> dict:
     except dispatcher.DispatcherError as exc:
         cfg["dispatcher_last_error"] = str(exc)[:300]
         save_config(cfg)
-        raise ValueError(str(exc)) from exc
+        message = str(exc)
+        if ticket_type == "cartridge" and "нет ни одного принтера" in message:
+            # Эскалация владельцу + авто-повтор, когда принтер появится в реестре ITSM.
+            chat_id, messenger = _chat_from_ticket_payload(payload, conn)
+            try:
+                _record_escalation("no_printer_in_department", message, payload, chat_id, messenger)
+            except Exception as esc_exc:  # noqa: BLE001
+                print(f"[escalation] ошибка записи: {esc_exc}")
+        raise ValueError(message) from exc
 
     conn.execute(
         """INSERT OR IGNORE INTO tool_exports (kind, ref_key, external_id, url, created_at)
@@ -2506,7 +2532,7 @@ class Handler(BaseHTTPRequestHandler):
                             "dispatcher_password", "dispatcher_token", "dispatcher_department",
                             "dispatcher_path", "dispatcher_auth_header", "dispatcher_auth_scheme",
                             "dispatcher_health_path", "dispatcher_field_map",
-                            "tracker_assignee", "public_url"):
+                            "tracker_assignee", "public_url", "owner_chat_id"):
                     if key in payload and payload[key] is not None:
                         cfg[key] = str(payload[key]).strip()
                 for flag in ("telegram_enabled", "auto_plan", "whatsapp_enabled",
@@ -2729,6 +2755,35 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"ok": False, "error": f"диспетчер: {exc}"}, 502)
                 return self._json({"ok": True, "ticket": result})
 
+            if path == "/api/internal/tools/search-registry":
+                payload = self._body()
+                try:
+                    result = tool_search_registry(payload)
+                except ValueError as exc:
+                    return self._json({"ok": False, "error": str(exc)}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"поиск: {exc}"}, 502)
+                return self._json({"ok": True, **result})
+
+            if path == "/api/internal/tools/chat-context":
+                payload = self._body()
+                try:
+                    result = tool_get_chat_context(payload)
+                except ValueError as exc:
+                    return self._json({"ok": False, "error": str(exc)}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"контекст: {exc}"}, 502)
+                return self._json({"ok": True, **result})
+
+            if path == "/api/internal/tools/retry-escalations":
+                try:
+                    return self._json({"ok": True, "result": retry_escalations()})
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"эскалации: {exc}"}, 502)
+
             if path == "/api/internal/tools/pending-messages":
                 payload = self._body()
                 try:
@@ -2893,6 +2948,286 @@ def lan_ips() -> list[str]:
     except Exception:
         pass
     return sorted(ips)
+
+
+
+# ======== Умные инструменты: поиск по реестрам, контекст чата, эскалации ========
+
+import difflib as _difflib
+import re as _re
+
+
+def _search_norm(value: str) -> str:
+    return "".join(ch for ch in str(value or "").lower() if ch.isalnum())
+
+
+def _search_score(text: str, needle: str, tokens: list) -> int:
+    t = _search_norm(text)
+    if not t or not needle:
+        return 0
+    if t == needle:
+        return 100
+    if t.startswith(needle) or needle in t:
+        return 80
+    if tokens and all(tok in t for tok in tokens):
+        return 65
+    ratio = _difflib.SequenceMatcher(None, needle, t).ratio()
+    if ratio >= 0.62:
+        return int(ratio * 55)
+    return 0
+
+
+def tool_search_registry(payload: dict) -> dict:
+    """Поиск по всем справочникам ITSM: отделы, кабинеты, принтеры, картриджи."""
+    cfg = load_config()
+    ok, reason = dispatcher.enabled(cfg)
+    if not ok:
+        raise ValueError(reason)
+    query = str(payload.get("query") or "").strip()
+    if not query:
+        raise ValueError("query обязателен")
+    limit = int(payload.get("limit") or 15)
+    needle = _search_norm(query)
+    raw_tokens = _re.findall(r"[0-9a-zа-яё]+", query.lower())
+    tokens = [t for t in raw_tokens if len(t) >= 2] or raw_tokens
+
+    refs = dispatcher.references(cfg)
+    try:
+        rooms = dispatcher.all_rooms(cfg)
+    except Exception:  # noqa: BLE001
+        rooms = []
+    depts = {int(d.get("id") or 0): d for d in refs.get("departments", [])}
+
+    out = []
+
+    def add(kind, item_id, name, hay, extra):
+        score = _search_score(hay, needle, tokens)
+        if score <= 0:
+            return
+        data = {"type": kind, "id": item_id, "name": name, "score": score}
+        data.update(extra)
+        out.append(data)
+
+    for d in refs.get("departments", []):
+        hay = " ".join(str(x or "") for x in (d.get("name"), d.get("floor"), d.get("code")))
+        did = int(d.get("id") or 0)
+        add("department", d.get("id"), d.get("name"), hay, {
+            "floor": d.get("floor"), "mainRoom": d.get("mainRoom"),
+            "printers": sum(1 for p in refs.get("printers", []) if int(p.get("departmentId") or 0) == did),
+        })
+
+    for r in rooms:
+        dept = depts.get(int(r.get("departmentId") or 0))
+        name = str(r.get("roomNumber") or "")
+        hay = " ".join(str(x or "") for x in (name, r.get("floor"), dept.get("name") if dept else ""))
+        add("room", r.get("id"), name, hay, {
+            "departmentId": r.get("departmentId"),
+            "departmentName": dept.get("name") if dept else None,
+            "floor": r.get("floor"),
+        })
+
+    for p in refs.get("printers", []):
+        sup = p.get("supplies") or []
+        hay = " ".join(str(x or "") for x in (p.get("modelName"), p.get("room"), p.get("departmentName"),
+                                              p.get("inventoryNumber"), p.get("serialNumber")))
+        add("printer", p.get("id"), p.get("modelName"), hay, {
+            "departmentId": p.get("departmentId"), "departmentName": p.get("departmentName"),
+            "room": p.get("room"),
+            "supplies": [s.get("modelName") for s in sup],
+        })
+
+    for c in refs.get("cartridges", []):
+        hay = " ".join(str(x or "") for x in (c.get("modelName"), c.get("manufacturer"),
+                                               c.get("colorName"), c.get("consumableTypeName")))
+        add("cartridge", c.get("id"), c.get("modelName"), hay, {
+            "inStock": c.get("inStock"), "manufacturer": c.get("manufacturer"),
+            "color": c.get("colorName"), "type": c.get("consumableTypeName"),
+        })
+
+    out.sort(key=lambda x: -x["score"])
+    out = out[:max(1, min(limit, 50))]
+    print(f"[tool] search_registry '{query}' -> {len(out)} совпадений")
+    return {"query": query, "count": len(out), "results": out}
+
+
+
+def _chat_from_ticket_payload(payload: dict, conn) -> tuple:
+    """chat_id/messenger из payload (или из msg_id) для эскалаций."""
+    chat_id = str(payload.get("chat_id") or "").strip()
+    messenger = str(payload.get("messenger") or "").strip().lower()
+    msg_id = payload.get("msg_id")
+    if msg_id and not chat_id:
+        try:
+            row = conn.execute("SELECT source, subject FROM messages WHERE id=?", (int(msg_id),)).fetchone()
+        except Exception:  # noqa: BLE001
+            row = None
+        if row:
+            subject = row["subject"] or ""
+            if row["source"] == "whatsapp" and subject.startswith("WhatsApp: "):
+                chat_id = subject.split(": ", 1)[1]
+                messenger = messenger or "whatsapp"
+    if chat_id and not messenger:
+        messenger = "whatsapp" if ("@lid" in chat_id or chat_id.endswith("@s.whatsapp.net")) else "telegram"
+    return chat_id, messenger
+
+
+def _chat_subject(messenger: str, chat_id: str) -> str:
+    return f"WhatsApp: {chat_id}" if messenger == "whatsapp" else f"Telegram: {chat_id}"
+
+
+def tool_get_chat_context(payload: dict) -> dict:
+    """Карточка обращения: сообщения, вопросы/ответы, задачи и эскалации по чату."""
+    conn = db()
+    chat_id = str(payload.get("chat_id") or "").strip()
+    msg_id = payload.get("msg_id")
+    if not chat_id and msg_id:
+        row = conn.execute("SELECT source, subject FROM messages WHERE id = ?", (int(msg_id),)).fetchone()
+        if row and row["source"] == "whatsapp":
+            subject = row["subject"] or ""
+            chat_id = subject.split(": ", 1)[1] if ": " in subject else ""
+    if not chat_id:
+        raise ValueError("chat_id или msg_id обязателен")
+    messenger = str(payload.get("messenger") or "").strip().lower()
+    if not messenger:
+        messenger = "whatsapp" if ("@lid" in chat_id or chat_id.endswith("@s.whatsapp.net")) else "telegram"
+    limit = int(payload.get("limit") or 20)
+
+    dialogs = [dict(r) for r in conn.execute(
+        """SELECT id, status, question, answer, created_at, answered_at FROM dialogs
+           WHERE messenger=? AND chat_id=? ORDER BY id DESC LIMIT ?""",
+        (messenger, chat_id, limit))]
+    for d in dialogs:
+        d["question"] = (d.get("question") or "")[:600]
+        d["answer"] = (d.get("answer") or "")[:600]
+
+    subject = _chat_subject(messenger, chat_id)
+    messages = [dict(r) for r in conn.execute(
+        """SELECT id, ts, sender_name, substr(body,1,600) AS body FROM messages
+           WHERE source=? AND subject=? ORDER BY id DESC LIMIT ?""",
+        (messenger, subject, limit))]
+    if not messages and messenger == "telegram" and payload.get("name"):
+        messages = [dict(r) for r in conn.execute(
+            """SELECT id, ts, sender_name, substr(body,1,600) AS body FROM messages
+               WHERE source='telegram' AND sender_name=? ORDER BY id DESC LIMIT ?""",
+            (str(payload.get("name")), limit))]
+
+    task_ids = set()
+    for d in dialogs:
+        row = conn.execute("SELECT external_id FROM tool_exports WHERE kind='task' AND ref_key=?",
+                           (f"dialog-{d['id']}",)).fetchone()
+        if row:
+            try:
+                task_ids.add(int(row["external_id"]))
+            except (TypeError, ValueError):
+                pass
+    for m in messages:
+        row = conn.execute("SELECT id FROM tasks WHERE msg_id=? AND done=0", (m["id"],)).fetchone()
+        if row:
+            task_ids.add(int(row["id"]))
+    tasks = []
+    for tid in sorted(task_ids)[-10:]:
+        row = conn.execute("SELECT id, text, planned_date, done FROM tasks WHERE id=?", (tid,)).fetchone()
+        if row:
+            tasks.append(dict(row))
+
+    escs = [dict(r) for r in conn.execute(
+        "SELECT id, kind, reason, status, created_at FROM escalations WHERE chat_id=? ORDER BY id DESC LIMIT 5",
+        (chat_id,))]
+
+    person = messages[0].get("sender_name") if messages else ""
+    print(f"[tool] get_chat_context chat={chat_id} dialogs={len(dialogs)} messages={len(messages)} tasks={len(tasks)}")
+    return {"chat_id": chat_id, "messenger": messenger, "person": person,
+            "dialogs": dialogs, "messages": messages, "tasks": tasks, "escalations": escs}
+
+
+def _notify_owner(text: str) -> bool:
+    cfg = load_config()
+    target = str(cfg.get("owner_chat_id") or cfg.get("reminder_chat") or "").strip()
+    if not target:
+        return False
+    try:
+        _send_to_bridge(cfg, "telegram", target, text)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        print(f"[escalation] не удалось уведомить владельца: {exc}")
+        return False
+
+
+def _record_escalation(kind: str, reason: str, payload: dict, chat_id: str = "",
+                       messenger: str = "") -> int:
+    conn = db()
+    payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    row = conn.execute(
+        "SELECT id FROM escalations WHERE status='open' AND kind=? AND chat_id=? AND payload=?",
+        (kind, chat_id or "", payload_json)).fetchone()
+    if row:
+        return int(row["id"])
+    cur = conn.execute(
+        """INSERT INTO escalations (kind, messenger, chat_id, payload, reason, status, created_at)
+           VALUES (?, ?, ?, ?, ?, 'open', ?)""",
+        (kind, messenger or "", chat_id or "", payload_json, reason[:1000], now_iso()))
+    conn.commit()
+    eid = int(cur.lastrowid)
+    text = ("⚠️ Asist24: нужна ваша помощь.\n" + reason[:900] +
+            "\n\nКак только данные в ITSM появятся — заявка создастся автоматически.")
+    if _notify_owner(text):
+        conn.execute("UPDATE escalations SET notified_at=? WHERE id=?", (now_iso(), eid))
+        conn.commit()
+    print(f"[escalation] #{eid} {kind} chat={chat_id}")
+    return eid
+
+
+def retry_escalations(cfg: dict | None = None) -> dict:
+    """Повторяет заблокированные заявки: если данные ITSM появились — создаёт заявку и пишет в чат."""
+    cfg = cfg or load_config()
+    ok, reason = dispatcher.enabled(cfg)
+    if not ok:
+        return {"ok": False, "error": reason}
+    conn = db()
+    rows = conn.execute("SELECT * FROM escalations WHERE status='open' ORDER BY id").fetchall()
+    resolved = []
+    for row in rows:
+        try:
+            payload = json.loads(row["payload"] or "{}")
+        except json.JSONDecodeError:
+            continue
+        try:
+            result = tool_create_dispatch_ticket(payload)
+        except ValueError as exc:
+            print(f"[escalation] #{row['id']} пока не готова: {str(exc)[:160]}")
+            continue
+        except Exception as exc:  # noqa: BLE001
+            print(f"[escalation] #{row['id']} ошибка повтора: {exc}")
+            continue
+        conn.execute("UPDATE escalations SET status='resolved', resolved_at=? WHERE id=?",
+                     (now_iso(), row["id"]))
+        conn.commit()
+        resolved.append({"id": row["id"], "ticket": result.get("ticket_id")})
+        chat_id = row["chat_id"] or payload.get("chat_id") or ""
+        messenger = row["messenger"] or payload.get("messenger") or ""
+        text = _ticket_success_text(result, prefix="Хорошие новости: принтер теперь в реестре. ")
+        if chat_id and messenger:
+            try:
+                _send_to_bridge(cfg, messenger, chat_id, text)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[escalation] не удалось написать в чат: {exc}")
+        _notify_owner("✅ Asist24: данные в ITSM появились, заявка создана: " + str(result.get("ticket_id")))
+        print(f"[escalation] #{row['id']} решена: {result.get('ticket_id')}")
+    return {"retried": len(rows), "resolved": resolved}
+
+
+def _ticket_success_text(result: dict, prefix: str = "") -> str:
+    text = prefix + f"Заявка на замену картриджа {result.get('ticket_id')} создана."
+    purchase = result.get("purchase") or {}
+    stock = result.get("stock")
+    if purchase.get("number"):
+        text += (f" На складе картриджа нет — оформил закупку {purchase['number']}"
+                 f" на {purchase.get('quantity')} шт.")
+    elif stock is not None:
+        text += " Картридж есть на складе."
+    return text
+
+
 
 
 def main():

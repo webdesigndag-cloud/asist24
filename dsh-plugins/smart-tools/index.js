@@ -1,0 +1,110 @@
+/**
+ * Asist24: умные инструменты.
+ *  - search_registry: поиск по всем справочникам ITSM (отделы, кабинеты, принтеры, картриджи).
+ *  - get_chat_context: карточка обращения — сообщения, вопросы/ответы, задачи, эскалации.
+ */
+import { defineTool } from '@deepseek-ai/dsh-tools';
+
+export const name = 'asist24-smart-tools';
+export const inject = ['tools'];
+
+export function apply(ctx, config = {}) {
+  const baseUrl = String(config.baseUrl || 'https://asist24.ru').replace(/\/+$/, '');
+  const tokenEnv = String(config.tokenEnv || 'ASSIST_TOKEN');
+
+  async function call(path, args, signal) {
+    const token = process.env[tokenEnv] || process.env.ASSIST_TOKEN || '';
+    if (!token) throw new Error(`не задан токен доступа Asist24 (${tokenEnv})`);
+    const response = await fetch(`${baseUrl}/api/internal/tools/${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(args || {}),
+      signal,
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    return data;
+  }
+
+  ctx.effect(() => ctx.tools.register(defineTool({
+    name: 'search_registry',
+    description:
+      'Ищет по всем справочникам ITSM сразу: отделы (с адресом), кабинеты отделов, принтеры ' +
+      '(с совместимыми картриджами) и модели картриджей (с остатком). Вызывай ПЕРЕД тем, как ' +
+      'спрашивать человека об отделе, кабинете, модели принтера/картриджа: ответ может уже быть ' +
+      'в справочнике. Примеры: «бухгалтерия» → кабинет «Бухгалтерия» отдела «Офис»; ' +
+      '«Дахадаева» → отделы по этому адресу; «P1102» → принтеры HP LaserJet P1102.',
+    parameters: {
+      query: { type: 'string', description: 'Слово или фраза для поиска (отдел, кабинет, модель, адрес)' },
+      limit: { type: 'integer', description: 'Сколько результатов вернуть (по умолчанию 15)' },
+    },
+    output: {
+      schema: { type: 'json' },
+      render: (_args, value) => {
+        if (!value || !value.results || !value.results.length) {
+          return [{ type: 'text', text: `По запросу «${_args.query}» в справочниках ничего не найдено.` }];
+        }
+        const lines = [`Найдено ${value.count} по запросу «${value.query}»:`];
+        for (const r of value.results.slice(0, 20)) {
+          if (r.type === 'department') {
+            lines.push(`- [отдел id ${r.id}] ${r.name}; адрес: ${r.floor || '—'}; принтеров в реестре: ${r.printers}`);
+          } else if (r.type === 'room') {
+            lines.push(`- [кабинет] «${r.name}» — отдел «${r.departmentName}» (departmentId ${r.departmentId}); ${r.floor || ''}`);
+          } else if (r.type === 'printer') {
+            lines.push(`- [принтер id ${r.id}] ${r.name}; отдел: ${r.departmentName}; кабинет: ${r.room}; расходники: ${(r.supplies || []).join(', ') || '—'}`);
+          } else if (r.type === 'cartridge') {
+            lines.push(`- [картридж id ${r.id}] ${r.name}; на складе: ${r.inStock}; ${r.color || ''} ${r.type || ''}`);
+          }
+        }
+        return [{ type: 'text', text: lines.join('\n') }];
+      },
+    },
+    async execute(args, exec) {
+      return await call('search-registry', { query: args.query, limit: args.limit }, exec && exec.signal);
+    },
+  })));
+
+  ctx.effect(() => ctx.tools.register(defineTool({
+    name: 'get_chat_context',
+    description:
+      'Карточка обращения по чату: последние сообщения переписки, все вопросы/ответы (диалоги), ' +
+      'связанные задачи и эскалации. Вызывай ПЕРЕД уточняющим вопросом или созданием заявки, ' +
+      'чтобы понять контекст: что уже спрашивали, что человек уже ответил, какой номер задачи. ' +
+      'Передай chat_id (или msg_id).',
+    parameters: {
+      chat_id: { type: 'string', description: 'chat_id чата (например 88622439100435@lid)' },
+      msg_id: { type: 'integer', description: 'ID сообщения из этого чата (если нет chat_id)' },
+      messenger: { type: 'string', enum: ['whatsapp', 'telegram'], description: 'Мессенджер (обычно определяется сам)' },
+      name: { type: 'string', description: 'Имя собеседника (для telegram, где chat_id не хранится в subject)' },
+      limit: { type: 'integer', description: 'Сколько последних сообщений/диалогов вернуть' },
+    },
+    output: {
+      schema: { type: 'json' },
+      render: (_args, value) => {
+        const lines = [`Чат ${value.messenger} ${value.chat_id}${value.person ? ' — ' + value.person : ''}`];
+        if (value.dialogs && value.dialogs.length) {
+          lines.push('Диалоги (свежие сверху):');
+          for (const d of value.dialogs.slice(0, 8)) {
+            lines.push(`#${d.id} [${d.status}] Вопрос: ${d.question} | Ответ: ${d.answer || '—'}`);
+          }
+        }
+        if (value.messages && value.messages.length) {
+          lines.push('Последние сообщения (свежие сверху):');
+          for (const m of value.messages.slice(0, 15)) {
+            lines.push(`- ${m.ts}: ${m.body}`);
+          }
+        }
+        if (value.tasks && value.tasks.length) {
+          lines.push('Задачи: ' + value.tasks.map((t) => `#${t.id} ${t.text}${t.done ? ' (готово)' : ''}${t.planned_date ? ' — ' + t.planned_date : ''}`).join('; '));
+        }
+        if (value.escalations && value.escalations.length) {
+          lines.push('Эскалации: ' + value.escalations.map((e) => `#${e.id} [${e.status}] ${e.reason}`).join('; '));
+        }
+        return [{ type: 'text', text: lines.join('\n') }];
+      },
+    },
+    async execute(args, exec) {
+      return await call('chat-context', args, exec && exec.signal);
+    },
+  })));
+}
