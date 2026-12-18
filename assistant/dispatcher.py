@@ -211,6 +211,19 @@ def find_department(cfg: dict, name: str | None) -> int | None:
     return None
 
 
+def _require_department(cfg: dict, department: str | None) -> int:
+    """Отдел из названия; если название не найдено — ошибка со списком отделов ITSM."""
+    if department:
+        found = find_department(cfg, department)
+        if found:
+            return found
+        names = ", ".join(str(d.get("name")) for d in references(cfg).get("departments", []))
+        raise DispatcherError(
+            f"отдел «{department}» не найден в реестре ITSM. Уточните отдел у собеседника; "
+            f"доступные отделы: {names}")
+    return _department_id(cfg, None)
+
+
 def create_cartridge_request(cfg: dict, *, room: str, model: str,
                              description: str, priority: str = "normal",
                              issue_type: int = 0, department: str | None = None,
@@ -219,7 +232,7 @@ def create_cartridge_request(cfg: dict, *, room: str, model: str,
     if not cartridge:
         raise DispatcherError(
             f"модель «{model}» не найдена в реестре картриджей — выберите из реестра")
-    dept_id = find_department(cfg, department) or _department_id(cfg, None)
+    dept_id = _require_department(cfg, department)
     equipment = match_printer(cfg, printer or "", room, dept_id)
     payload = {
         "departmentId": dept_id,
@@ -298,7 +311,7 @@ def create_repair_request(cfg: dict, *, room: str, description: str,
                           equipment_id: int | None = None,
                           department: str | None = None,
                           request_type: int = 0, category: int = 0) -> dict:
-    dept_id = find_department(cfg, department) or _department_id(cfg, None)
+    dept_id = _require_department(cfg, department)
     payload = {
         "departmentId": dept_id,
         "room": room or "—",
