@@ -2859,6 +2859,16 @@ class Handler(BaseHTTPRequestHandler):
                     traceback.print_exc()
                     return self._json({"ok": False, "error": f"уведомление: {exc}"}, 502)
 
+            if path == "/api/internal/tools/move-equipment":
+                payload = self._body()
+                try:
+                    return self._json({"ok": True, "result": tool_move_equipment(payload)})
+                except ValueError as exc:
+                    return self._json({"ok": False, "error": str(exc)}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"перемещение: {exc}"}, 502)
+
             if path == "/api/internal/tools/retry-escalations":
                 try:
                     return self._json({"ok": True, "result": retry_escalations()})
@@ -3118,6 +3128,21 @@ def tool_search_registry(payload: dict) -> dict:
             "supplies": [s.get("modelName") for s in sup],
         })
 
+    try:
+        all_equipment = dispatcher.equipment_list(cfg)
+    except Exception:  # noqa: BLE001
+        all_equipment = []
+    for e in all_equipment:
+        dep = depts.get(int(e.get("departmentId") or 0))
+        hay = " ".join(str(x or "") for x in (e.get("model"), e.get("room"), e.get("inventoryNumber"),
+                                               e.get("categoryName"), dep.get("name") if dep else ""))
+        add("equipment", e.get("id"), e.get("model"), hay, {
+            "room": e.get("room"), "departmentId": e.get("departmentId"),
+            "departmentName": dep.get("name") if dep else None,
+            "inventoryNumber": e.get("inventoryNumber"), "categoryName": e.get("categoryName"),
+            "hasOpenRepair": e.get("hasOpenRepair"),
+        })
+
     for c in refs.get("cartridges", []):
         hay = " ".join(str(x or "") for x in (c.get("modelName"), c.get("manufacturer"),
                                                c.get("colorName"), c.get("consumableTypeName")))
@@ -3370,7 +3395,8 @@ def check_ticket_statuses() -> dict:
         return {"checked": 0, "changed": 0}
     changed = 0
     for kind, fetch in (("cartridge", dispatcher.list_cartridge_requests),
-                        ("procurement", dispatcher.list_procurement_requests)):
+                        ("procurement", dispatcher.list_procurement_requests),
+                        ("repair", dispatcher.list_repair_requests)):
         current = [r for r in rows if r["ticket_kind"] == kind]
         if not current:
             continue
@@ -3384,7 +3410,10 @@ def check_ticket_statuses() -> dict:
             item = by_number.get(r["number"])
             if not item:
                 continue
-            status_name = str(item.get("statusName") or item.get("status") or "")
+            if kind == "repair":
+                status_name = str(item.get("stageName") or item.get("stage") or "")
+            else:
+                status_name = str(item.get("statusName") or item.get("status") or "")
             if not status_name or status_name == (r["last_status_name"] or ""):
                 continue
             prev = r["last_status_name"] or ""
@@ -3398,7 +3427,7 @@ def check_ticket_statuses() -> dict:
                                     f"Статус заявки {r['number']}: {status_name}.")
                 except Exception as exc:  # noqa: BLE001
                     print(f"[tracking] не удалось написать в чат: {exc}")
-            if any(w in status_name.lower() for w in _TERMINAL_WORDS):
+            if item.get("isClosed") or any(w in status_name.lower() for w in _TERMINAL_WORDS):
                 conn.execute("UPDATE ticket_tracking SET closed=1 WHERE id=?", (r["id"],))
             # напоминание владельцу: закупка висит на согласовании > 24 ч
             if kind == "procurement" and "согласован" in status_name.lower() \
@@ -3524,6 +3553,79 @@ def tool_recall(payload: dict) -> dict:
         rows = conn.execute("SELECT key, value, updated_at FROM memories ORDER BY updated_at DESC LIMIT 20").fetchall()
     return {"query": query, "items": [dict(r) for r in rows]}
 
+
+
+
+
+
+def tool_move_equipment(payload: dict) -> dict:
+    """Перемещение техники в другой отдел/кабинет (акт создаётся в ITSM)."""
+    cfg = load_config()
+    ok, reason = dispatcher.enabled(cfg)
+    if not ok:
+        raise ValueError(reason)
+
+    equipment_id = payload.get("equipment_id")
+    model = str(payload.get("model") or payload.get("equipment") or "").strip()
+    from_department = str(payload.get("department") or "").strip()
+    from_room = str(payload.get("room") or "").strip()
+    to_department = str(payload.get("to_department") or "").strip()
+    to_room = str(payload.get("to_room") or payload.get("target_room") or "").strip()
+    comment = str(payload.get("comment") or payload.get("reason") or "").strip()
+
+    if not to_department:
+        raise ValueError("не указан отдел назначения (to_department)")
+    if not to_room:
+        raise ValueError("не указан кабинет назначения (to_room)")
+    target_id = dispatcher.find_department(cfg, to_department)
+    if not target_id:
+        names = ", ".join(str(d.get("name")) for d in dispatcher.references(cfg).get("departments", []))
+        raise ValueError(f"отдел назначения «{to_department}» не найден. Доступные отделы: {names}")
+    to_room = dispatcher.checked_room(cfg, target_id, to_room)
+
+    eq = None
+    if equipment_id:
+        try:
+            eq = next((e for e in dispatcher.equipment_list(cfg) if int(e.get("id") or 0) == int(equipment_id)), None)
+        except dispatcher.DispatcherError as exc:
+            raise ValueError(str(exc)) from exc
+        if not eq:
+            raise ValueError(f"техника с id {equipment_id} не найдена в реестре")
+    else:
+        if not model:
+            raise ValueError("укажите модель техники (model) или equipment_id")
+        try:
+            items = dispatcher.equipment_list(cfg)
+        except dispatcher.DispatcherError as exc:
+            raise ValueError(str(exc)) from exc
+        def nrm(v): return "".join(ch for ch in str(v or "").lower() if ch.isalnum())
+        cand = [e for e in items if nrm(model) and (nrm(model) in nrm(e.get("model")) or nrm(e.get("model")) in nrm(model))]
+        if from_department:
+            fd = dispatcher.find_department(cfg, from_department)
+            if fd:
+                cand = [e for e in cand if int(e.get("departmentId") or 0) == int(fd)]
+        if from_room:
+            cand = [e for e in cand if nrm(e.get("room")) == nrm(from_room)]
+        if not cand:
+            raise ValueError(f"техника «{model}» не найдена в реестре" + (f" (отдел {from_department}, кабинет {from_room})" if from_department or from_room else ""))
+        if len(cand) > 1:
+            lines = "; ".join(f"id {e.get('id')}: {e.get('model')}, {e.get('room')}, отдел {(e.get('departmentName') or e.get('departmentId'))}" for e in cand[:10])
+            raise ValueError(f"нашлось несколько единиц техники — уточните инвентарный номер или кабинет: {lines}")
+        eq = cand[0]
+
+    if int(eq.get("departmentId") or 0) == int(target_id) and str(eq.get("room") or "") == to_room:
+        raise ValueError("техника уже находится в этом отделе и кабинете")
+
+    try:
+        result = dispatcher.move_equipment(cfg, int(eq["id"]), int(target_id), to_room, comment=comment)
+    except dispatcher.DispatcherError as exc:
+        raise ValueError(str(exc)) from exc
+
+    print(f"[tool] move_equipment #{eq['id']} -> {to_department}, {to_room}, act {result.get('actNumber')}")
+    return {"equipment_id": eq.get("id"), "model": eq.get("model"), "act_number": result.get("actNumber"),
+            "from_department": eq.get("departmentName") or eq.get("departmentId"), "from_room": eq.get("room"),
+            "to_department": result.get("toDepartmentName") or to_department, "to_room": result.get("toRoom") or to_room,
+            "moved_ids": result.get("movedIds") or [], "comment": comment}
 
 
 

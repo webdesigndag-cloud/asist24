@@ -364,6 +364,48 @@ def create_procurement_request(cfg: dict, *, department_id: int, cartridge_model
     return result
 
 
+def equipment_list(cfg: dict, department_id: int | None = None) -> list:
+    """Техника подразделения (или вся видимая) из нового API /api/equipment."""
+    path = "/api/equipment"
+    if department_id:
+        path += f"?departmentId={int(department_id)}"
+    data = _api(cfg, "GET", path)
+    return data.get("data") or data.get("Data") or []
+
+
+def match_equipment(cfg: dict, department_id: int, model: str, room: str | None = None) -> dict | None:
+    """Находит технику отдела по модели (и кабинету) из реестра."""
+    needle = _norm(model)
+    if not needle:
+        return None
+    for e in equipment_list(cfg, department_id):
+        name = _norm(e.get("model") or e.get("modelName") or "")
+        if not name:
+            continue
+        if needle in name or name in needle:
+            if not room or _norm(e.get("room")) == _norm(room):
+                return e
+    return None
+
+
+def move_equipment(cfg: dict, equipment_id: int, target_department_id: int,
+                   target_room: str, comment: str = "", move_attached: bool = True) -> dict:
+    """Перемещение техники в другой отдел/кабинет с актом (POST /api/equipment/{id}/move)."""
+    payload = {
+        "targetDepartmentId": int(target_department_id),
+        "targetRoom": target_room,
+        "moveAttached": bool(move_attached),
+        "comment": (comment or "")[:500] or None,
+    }
+    data = _api(cfg, "POST", f"/api/equipment/{int(equipment_id)}/move", payload)
+    if data.get("success") is False:
+        raise DispatcherError(str(data.get("message") or "ITSM отклонил перемещение"))
+    result = data.get("data") or {}
+    print(f"[dispatcher] перемещение equipment={equipment_id} -> {result.get('toDepartmentName')}, "
+          f"{result.get('toRoom')}, акт {result.get('actNumber')}")
+    return result
+
+
 def create_repair_request(cfg: dict, *, room: str, description: str,
                           equipment_title: str = "", priority: str = "normal",
                           equipment_id: int | None = None,
@@ -371,6 +413,13 @@ def create_repair_request(cfg: dict, *, room: str, description: str,
                           request_type: int = 0, category: int = 0) -> dict:
     dept_id = _require_department(cfg, department)
     room = checked_room(cfg, dept_id, room)
+    if not equipment_id and equipment_title:
+        try:
+            matched = match_equipment(cfg, dept_id, equipment_title, room)
+            if matched:
+                equipment_id = matched.get("id")
+        except DispatcherError as exc:
+            print(f"[dispatcher] поиск техники: {exc}")
     payload = {
         "departmentId": dept_id,
         "room": room or "—",
@@ -400,6 +449,19 @@ def _created(data: dict, kind: str) -> dict:
     print(f"[dispatcher] заявка {kind} создана: {number or request_id}")
     return {"id": str(request_id or ""), "number": str(number or ""),
             "url": "", "raw": data}
+
+
+def list_repair_requests(cfg: dict) -> list:
+    """Все заявки на ремонт (включая закрытые) для трекинга статусов."""
+    out = []
+    page = 1
+    while page <= 10:
+        data = _api(cfg, "GET", f"/api/repair-requests?scope=all&page={page}")
+        out.extend(data.get("data") or [])
+        if not (data.get("pagination") or {}).get("hasNext"):
+            break
+        page += 1
+    return out
 
 
 def _list_all(cfg: dict, path: str) -> list:

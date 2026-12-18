@@ -52,6 +52,8 @@ export function apply(ctx, config = {}) {
             lines.push(`- [кабинет] «${r.name}» — отдел «${r.departmentName}» (departmentId ${r.departmentId}); ${r.floor || ''}`);
           } else if (r.type === 'printer') {
             lines.push(`- [принтер id ${r.id}] ${r.name}; отдел: ${r.departmentName}; кабинет: ${r.room}; расходники: ${(r.supplies || []).join(', ') || '—'}`);
+          } else if (r.type === 'equipment') {
+            lines.push(`- [техника id ${r.id}] ${r.name}; ${r.categoryName || ''}; каб. ${r.room || '—'}; отдел: ${r.departmentName || r.departmentId}; инв. ${r.inventoryNumber || '—'}${r.hasOpenRepair ? '; есть открытый ремонт' : ''}`);
           } else if (r.type === 'cartridge') {
             lines.push(`- [картридж id ${r.id}] ${r.name}; на складе: ${r.inStock}; ${r.color || ''} ${r.type || ''}`);
           }
@@ -146,6 +148,37 @@ export function apply(ctx, config = {}) {
     },
     async execute(args, exec) {
       return await call('recall', args, exec && exec.signal);
+    },
+  })));
+
+  ctx.effect(() => ctx.tools.register(defineTool({
+    name: 'move_equipment',
+    description:
+      'Перемещает единицу техники в другой отдел/кабинет: создаёт акт перемещения в ITSM ' +
+      '(АКТ-ПЕР-…) и меняет отдел/кабинет в карточке. Вызывай после того, как уточнил: ' +
+      'что перемещаем (модель + кабинет/отдел или equipment_id), КУДА (отдел и кабинет назначения), причину. ' +
+      'Возвращает act_number. Идемпотентности нет — не вызывай повторно.',
+    parameters: {
+      equipment_id: { type: 'integer', description: 'ID техники из search_registry (если известен)' },
+      model: { type: 'string', description: 'Модель техники (например HP LaserJet P1102)' },
+      department: { type: 'string', description: 'Отдел, где техника сейчас (для поиска)' },
+      room: { type: 'string', description: 'Кабинет, где техника сейчас (для поиска)' },
+      to_department: { type: 'string', description: 'Отдел назначения (название из реестра)' },
+      to_room: { type: 'string', description: 'Кабинет назначения' },
+      comment: { type: 'string', description: 'Причина/комментарий к перемещению' },
+    },
+    output: {
+      schema: { type: 'json' },
+      render: (_args, value) => [{
+        type: 'text',
+        text: value && value.act_number
+          ? `Перемещено: ${value.model || ''} — ${value.from_department || ''} (${value.from_room || ''}) → ${value.to_department || ''} (${value.to_room || ''}). Акт ${value.act_number}.`
+          : 'Перемещение не выполнено.',
+      }],
+    },
+    async execute(args, exec) {
+      const data = await call('move-equipment', args, exec && exec.signal);
+      return data.result;
     },
   })));
 }
