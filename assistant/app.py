@@ -1678,6 +1678,14 @@ def tool_send_clarification(payload: dict) -> dict:
 
     result = _send_to_bridge(cfg, messenger, chat_id, question)
 
+    # Ответ на прошлый вопрос не дал нужных данных — агент переспрашивает.
+    # Закрываем прежний answered-диалог этого чата, иначе get_dialogs будет
+    # возвращать его снова на каждом запуске (бесконечный цикл).
+    conn.execute(
+        """UPDATE dialogs SET status = 'expired'
+           WHERE messenger = ? AND chat_id = ? AND status = 'answered'""",
+        (messenger, str(chat_id)))
+
     cur = conn.execute(
         """INSERT INTO dialogs (original_msg_id, messenger, chat_id, question,
                                 status, created_at)
