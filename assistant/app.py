@@ -1794,8 +1794,13 @@ def tool_create_dispatch_ticket(payload: dict) -> dict:
         (ref,)).fetchone()
     if existing:
         print(f"[tool] create_dispatch_ticket ref={ref} -> {existing['external_id']} (повтор)")
+        purchase_row = conn.execute(
+            "SELECT external_id, url FROM tool_exports WHERE kind = 'procurement' AND ref_key = ?",
+            (ref,)).fetchone()
         return {"ticket_id": existing["external_id"], "url": existing["url"],
-                "duplicate": True}
+                "duplicate": True,
+                "purchase": ({"number": purchase_row["external_id"], "url": purchase_row["url"]}
+                             if purchase_row else None)}
 
     room = str(payload.get("location") or payload.get("room") or "").strip()
     model = str(payload.get("model") or payload.get("cartridge_model") or "").strip()
@@ -1838,8 +1843,47 @@ def tool_create_dispatch_ticket(payload: dict) -> dict:
     save_config(cfg)
     print(f"[tool] create_dispatch_ticket ref={ref} type={ticket_type} "
           f"-> {result.get('number') or result.get('id')}")
-    return {"ticket_id": result.get("number") or result.get("id"),
-            "url": result.get("url") or "", "duplicate": False}
+
+    # Картридж: проверить остаток и, если на складе нет, заказать закупку (по умолчанию 3 шт.).
+    stock = None
+    purchase = None
+    purchase_error = ""
+    if ticket_type == "cartridge":
+        model_id = int(result.get("cartridge_model_id") or 0)
+        stock_item = dispatcher.stock_for(cfg, model_id) if model_id else None
+        if stock_item is not None:
+            stock = int(stock_item.get("inStock") or 0)
+        qty = int(cfg.get("procurement_quantity") or 3)
+        if stock is not None and stock < 1:
+            justification = (
+                f"Нет на складе: {result.get('cartridge_name') or model} — заявка "
+                f"{result.get('number') or result.get('id')}, каб. {room or '—'}. "
+                f"Автозаказ Asist24, {qty} шт.")
+            try:
+                created = dispatcher.create_procurement_request(
+                    cfg, department_id=int(result.get("department_id") or 0),
+                    cartridge_model_id=model_id, quantity=qty,
+                    justification=justification,
+                    source_cartridge_request_id=result.get("id"))
+                conn.execute(
+                    """INSERT OR IGNORE INTO tool_exports (kind, ref_key, external_id, url, created_at)
+                       VALUES ('procurement', ?, ?, ?, ?)""",
+                    (ref, created.get("number") or created.get("id") or "",
+                     created.get("url") or "", now_iso()))
+                conn.commit()
+                purchase = {"number": created.get("number") or created.get("id"),
+                            "quantity": qty, "url": created.get("url") or ""}
+                print(f"[tool] create_procurement ref={ref} -> {purchase['number']} x{qty}")
+            except dispatcher.DispatcherError as exc:
+                purchase_error = str(exc)[:300]
+                print(f"[tool] закупка не создана: {exc}")
+
+    out = {"ticket_id": result.get("number") or result.get("id"),
+           "url": result.get("url") or "", "duplicate": False,
+           "stock": stock, "purchase": purchase}
+    if purchase_error:
+        out["purchase_error"] = purchase_error
+    return out
 
 
 def tool_create_task(payload: dict) -> dict:

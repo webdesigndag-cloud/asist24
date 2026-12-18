@@ -9,6 +9,8 @@
   GET  /api/reference/cartridges  -> реестр моделей картриджей
   POST /api/cartridge-requests    {departmentId, room, printerId, cartridgeModelId, issueType, priority, description}
   POST /api/repair-requests       {departmentId, room, equipmentId?, equipmentTitle?, equipmentCategory, requestType, priority, faultDescription}
+  GET  /api/inventory/summary     -> {items: [{id, modelName, inStock, ...}]}
+  POST /api/procurement-requests  {departmentId, category: 4, justification, priority, items: [{cartridgeModelId, quantity}], sourceCartridgeRequestId?}
 
 Картридж обязан быть из реестра — создать новый нельзя.
 """
@@ -234,6 +236,60 @@ def create_cartridge_request(cfg: dict, *, room: str, model: str,
     data = _api(cfg, "POST", "/api/cartridge-requests", payload)
     result = _created(data, "cartridge")
     result["url"] = f"{_base(cfg)}/CartridgeRequests/Details/{result['id']}"
+    # Для проверки остатка и авто-закупки
+    result["cartridge_model_id"] = int(cartridge["id"])
+    result["cartridge_name"] = str(cartridge.get("modelName") or model)
+    result["department_id"] = int(dept_id)
+    result["room"] = room
+    result["printer_id"] = int(equipment["id"]) if equipment else 0
+    return result
+
+
+def inventory_summary(cfg: dict) -> dict:
+    """Остатки склада по моделям картриджей (inStock уже за вычетом резервов)."""
+    data = _api(cfg, "GET", "/api/inventory/summary")
+    return data.get("data") or data.get("Data") or {}
+
+
+def stock_for(cfg: dict, cartridge_model_id: int) -> dict | None:
+    """Строка склада для модели картриджа; None — если склад недоступен/модель не найдена."""
+    try:
+        summary = inventory_summary(cfg)
+    except DispatcherError as exc:
+        print(f"[dispatcher] склад недоступен: {exc}")
+        return None
+    for item in summary.get("items", []) or []:
+        if int(item.get("id") or 0) == int(cartridge_model_id or 0):
+            return item
+    return None
+
+
+def create_procurement_request(cfg: dict, *, department_id: int, cartridge_model_id: int,
+                               quantity: int, justification: str,
+                               priority: str = "normal",
+                               source_cartridge_request_id: object = None) -> dict:
+    """Создаёт заявку на закупку картриджей (партия, категория 4) через /api/procurement-requests."""
+    quantity = int(quantity)
+    if quantity < 1:
+        raise DispatcherError("количество для закупки должно быть не меньше 1")
+    payload = {
+        "departmentId": int(department_id),
+        "category": 4,  # ProcurementCategory.CartridgeBatch
+        "quantity": quantity,
+        "justification": (justification or "")[:1000],
+        "priority": _priority(priority),
+        "items": [{"cartridgeModelId": int(cartridge_model_id), "quantity": quantity}],
+    }
+    try:
+        source_id = int(source_cartridge_request_id or 0)
+        if source_id > 0:
+            payload["sourceCartridgeRequestId"] = source_id
+    except (TypeError, ValueError):
+        pass
+    data = _api(cfg, "POST", "/api/procurement-requests", payload)
+    result = _created(data, "procurement")
+    result["url"] = f"{_base(cfg)}/ProcurementRequests/Details/{result['id']}"
+    result["quantity"] = quantity
     return result
 
 

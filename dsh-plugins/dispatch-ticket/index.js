@@ -18,8 +18,10 @@ export function apply(ctx, config = {}) {
     name: 'create_dispatch_ticket',
     description:
       'Создаёт заявку на ремонт техники или замену картриджа во внешнем диспетчере ' +
-      'заявок. Идемпотентно по ref/msg_id/task_id: повтор не создаёт дубликат. ' +
-      'Используй для заявок на ремонт компьютеров, принтеров, МФУ и картриджей.',
+      'заявок (ITSM). Идемпотентно по ref/msg_id/task_id: повтор не создаёт дубликат. ' +
+      'Для картриджа сервер сам проверяет остаток на складе и, если его нет, заказывает ' +
+      'закупку на 3 шт. В ответе: stock (остаток), purchase.number (номер закупки), ' +
+      'purchase_error. Используй для заявок на ремонт компьютеров, принтеров, МФУ и картриджей.',
     parameters: {
       type: {
         type: 'string',
@@ -50,12 +52,20 @@ export function apply(ctx, config = {}) {
     },
     output: {
       schema: { type: 'json' },
-      render: (_args, value) => [{
-        type: 'text',
-        text: value && value.ticket_id
-          ? `заявка ${value.ticket_id}${value.duplicate ? ' (уже была)' : ''}`
-          : (value ? 'заявка создана' : 'заявка не создана'),
-      }],
+      render: (_args, value) => {
+        if (!value) return [{ type: 'text', text: 'заявка не создана' }];
+        if (!value.ticket_id) return [{ type: 'text', text: 'заявка создана' }];
+        let text = `заявка ${value.ticket_id}${value.duplicate ? ' (уже была)' : ''}`;
+        if (value.stock !== undefined) {
+          text += `; остаток картриджа на складе: ${value.stock}`;
+        }
+        if (value.purchase && value.purchase.number) {
+          text += `; НА СКЛАДЕ НЕТ — создана закупка ${value.purchase.number} на ${value.purchase.quantity} шт.`;
+        } else if (value.purchase_error) {
+          text += `; закупка не создана: ${value.purchase_error}`;
+        }
+        return [{ type: 'text', text }];
+      },
     },
     async execute(args, exec) {
       const token = process.env[tokenEnv] || process.env.ASSIST_TOKEN || '';
