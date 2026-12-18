@@ -1,0 +1,6 @@
+- insert:
+    - id: local-onec-configurator
+      name: '@local/dsh-onec-configurator'
+      config:
+        platformPath: ''
+        connections: []

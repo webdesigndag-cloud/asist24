@@ -1,0 +1,7 @@
+- insert:
+    - id: local-app-launcher
+      name: '@local/dsh-app-launcher'
+      config:
+        chromePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+        chromeDebugProfile: 'C:/Users/user/Documents/deepseek-harness/default-workspace/chrome-cdp-profile'
+        chromeDebugPort: 9222

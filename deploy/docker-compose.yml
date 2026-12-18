@@ -61,6 +61,22 @@ services:
         max-size: "10m"
         max-file: "2"
 
+  meta-ws:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    entrypoint: ["/usr/local/bin/xray"]
+    command: ["run", "-c", "/etc/xray/server.json"]
+    volumes:
+      - /opt/meta-proxy/xray:/usr/local/bin/xray:ro
+      - /opt/meta-proxy/ws-server.json:/etc/xray/server.json:ro
+    expose:
+      - "10086"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped

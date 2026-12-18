@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Branches and commits",
+    "description": "Adds the Branches and commits page to the left sidebar. It reads the Git repositories of your workspaces and shows their local and remote branches, each branch's commits, and the changed files and diff of a commit. The page is read-only and works locally: it contacts no code host and changes no repository. Use Refresh to reread them; branches and commits are searched and selected in the page."
+  }
+}

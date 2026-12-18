@@ -43,9 +43,7 @@ if [ "$runs_today" -ge "$LLM_DAILY_LIMIT" ]; then
   echo "===== $(date -Is) дневной лимит запусков LLM ($runs_today/$LLM_DAILY_LIMIT) — пропуск ====="
   if [ ! -f "/opt/asist24-agent/budget_notified_$today_utc" ]; then
     touch "/opt/asist24-agent/budget_notified_$today_utc"
-    curl -s --max-time 20 -X POST https://asist24.ru/api/internal/tools/notify-owner \
-      -H "Content-Type: application/json" -H "Authorization: Bearer ${ASSIST_TOKEN:-}" \
-      -d "{\"text\":\"Asist24: исчерпан дневной лимит запусков LLM ($runs_today/$LLM_DAILY_LIMIT). Новые сообщения не обрабатываются до завтра.\"}" >/dev/null || true
+    python3 /opt/asist24-agent/notify_owner.py "Asist24: исчерпан дневной лимит запусков LLM ($runs_today/$LLM_DAILY_LIMIT). Новые сообщения не обрабатываются до завтра." >/dev/null || true
   fi
   exit 0
 fi

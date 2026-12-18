@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "App launcher",
+    "description": "Adds the `launch_app` tool so the agent can open desktop applications on this computer: Chrome (including a debuggable Chrome window with remote debugging and a dedicated profile), Notepad, Explorer, Calculator, Paint, or any executable by absolute path. The tool only launches apps; it does not close them or type into them. Requires Windows; accepts .exe and .com files."
+  }
+}

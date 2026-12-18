@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "1C Configurator extensions",
+    "description": "Connects the agent to the installed 1C:Enterprise Configurator for extension development: discovers platforms and infobases, probes connections, creates and deletes extensions, dumps and loads XML sources, adopts base common modules, checks modules and applies changes to the database. Ask the agent, for example: “connect to the demo infobase and create an extension”. Requires Windows, the installed 1C:Enterprise 8.3 thick client (1cv8.exe) and an infobase. The tools write to the selected infobase; the database schema changes only through onec_extension_apply or onec_extension_create with applyDb. When the plugin is disabled, the onec_* tools disappear; source files and created extensions remain."
+  }
+}

@@ -1,7 +1,14 @@
 # Основной домен
 asist24.ru {
 	encode zstd gzip
-	reverse_proxy app:8765
+
+	@meta_ws path /ws-2cef8bcfe7d5dfa85af6c94e
+	handle @meta_ws {
+		reverse_proxy meta-ws:10086
+	}
+	handle {
+		reverse_proxy app:8765
+	}
 
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"

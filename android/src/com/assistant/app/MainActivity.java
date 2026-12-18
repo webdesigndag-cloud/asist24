@@ -34,7 +34,8 @@ public class MainActivity extends Activity {
 
     private static final String PREFS = "assistant";
     private static final String KEY_URL = "server_url";
-    private static final String DEFAULT_URL = "http://192.168.1.100:8765";
+    private static final String DEFAULT_URL = "https://asist24.ru";
+    private static final String FALLBACK_URL = "https://167.17.182.252.nip.io";
     private static final int BG = 0xFF0B1220;
     private static final int TEXT = 0xFFE8EEFC;
     private static final int MUTED = 0xFF93A4C4;
@@ -43,6 +44,7 @@ public class MainActivity extends Activity {
     private TextView banner;
     private SharedPreferences prefs;
     private String serverUrl;
+    private boolean triedFallback = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -145,6 +147,13 @@ public class MainActivity extends Activity {
             public void onReceivedError(WebView view, WebResourceRequest request,
                                         WebResourceError error) {
                 if (request != null && request.isForMainFrame()) {
+                    if (!triedFallback && serverUrl != null
+                            && serverUrl.startsWith(DEFAULT_URL)) {
+                        triedFallback = true;
+                        serverUrl = FALLBACK_URL;
+                        web.loadUrl(FALLBACK_URL);
+                        return;
+                    }
                     banner.setVisibility(View.VISIBLE);
                 }
             }
@@ -181,7 +190,7 @@ public class MainActivity extends Activity {
         input.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
         input.setText(serverUrl.isEmpty() ? DEFAULT_URL : serverUrl);
         input.setSelection(input.getText().length());
-        input.setHint("http://192.168.1.100:8765");
+        input.setHint("https://asist24.ru");
 
         TextView hint = new TextView(this);
         hint.setText("Адрес показан в окне сервера на компьютере. Телефон должен быть в той же Wi-Fi сети.");
