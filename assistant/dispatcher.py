@@ -123,12 +123,17 @@ def _api(cfg: dict, method: str, path: str, payload: dict | None = None) -> dict
                             {"username": cfg.get("dispatcher_login"),
                              "password": cfg.get("dispatcher_password")})
             token = str(data.get("token") or "")
+            if token:
+                store_token(cfg, token)
+                cfg["dispatcher_token"] = token
+                cfg["dispatcher_refs"] = {}
+                cfg["dispatcher_refs_at"] = 0
             return _request(cfg, method, path, payload, token=token)
         raise
 
 
 def references(cfg: dict, force: bool = False) -> dict:
-    """Реестры: отделы, техника, модели картриджей (кеш на час)."""
+    """Реестры: отделы, принтеры, модели картриджей (кеш на час). Техника — equipment_list."""
     cached = cfg.get("dispatcher_refs") or {}
     stamp = float(cfg.get("dispatcher_refs_at") or 0)
     if not force and cached and time.time() - stamp < REFS_TTL:
@@ -137,8 +142,7 @@ def references(cfg: dict, force: bool = False) -> dict:
     refs = {}
     for key, path in (("departments", "/api/reference/departments"),
                       ("printers", "/api/reference/printers"),
-                      ("cartridges", "/api/reference/cartridges"),
-                      ("equipment", "/api/reference/equipment")):
+                      ("cartridges", "/api/reference/cartridges")):
         try:
             data = _api(cfg, "GET", path)
             refs[key] = data.get("data") or data.get("Data") or data
@@ -365,12 +369,19 @@ def create_procurement_request(cfg: dict, *, department_id: int, cartridge_model
 
 
 def equipment_list(cfg: dict, department_id: int | None = None) -> list:
-    """Техника подразделения (или вся видимая) из нового API /api/equipment."""
-    path = "/api/equipment"
-    if department_id:
-        path += f"?departmentId={int(department_id)}"
-    data = _api(cfg, "GET", path)
-    return data.get("data") or data.get("Data") or []
+    """Техника подразделения (или вся видимая) из /api/equipment — обходит все страницы."""
+    out: list = []
+    page = 1
+    while page <= 50:
+        path = f"/api/equipment?pageSize=200&page={page}"
+        if department_id:
+            path += f"&departmentId={int(department_id)}"
+        data = _api(cfg, "GET", path)
+        out.extend(data.get("data") or data.get("Data") or [])
+        if not (data.get("pagination") or {}).get("hasNext"):
+            break
+        page += 1
+    return out
 
 
 def match_equipment(cfg: dict, department_id: int, model: str, room: str | None = None) -> dict | None:
