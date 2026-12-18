@@ -1,4 +1,4 @@
-# Координация агентов: Asist24 ↔ Dispetcher (ITSM)
+﻿# Координация агентов: Asist24 ↔ Dispetcher (ITSM)
 
 Обновлено: 2026-12-19. Владелец процесса: Рашид (пользователь).
 
@@ -56,8 +56,7 @@ ID / дата / кто просит / проект-владелец
 | 18.12 17:50 | агент Asist24 | ITSM | `912f549` / `dana-itsm:deploy-912f549` | `/api/reference/rooms` | `dana-itsm-pre-rooms-*` |
 | 18.12 01:20 | агент Asist24 | ITSM | `f1c85af` / `dana-itsm:deploy-f1c85af` | API закупок | `dana-itsm-pre-procurement-*` |
 
-Актуальный прод ITSM на 19.12 01:20: `dana-itsm:deploy-2949b6d` (коммит `2949b6d`).
-В origin есть новее: `ceff055`, `db93c12`, `a3184b5` — ждут деплоя владельцем Dispetcher (см. R-1).
+Прод ITSM обновлён proga-агентом: `dana-itsm:deploy-a3184b5` (коммит `a3184b5`), контейнер healthy. До этого был `2949b6d`.
 
 ## 6. Открытые запросы / задачи
 
@@ -65,6 +64,7 @@ ID / дата / кто просит / проект-владелец
 |---|---|---|---|---|---|
 | R-1 | 19.12 | Asist24 | proga | Задеплоить актуальную ветку (`ceff055`..`a3184b5`) после проверки. Contract check: `POST /api/equipment/{id}/move` теперь только `Admin,Manager`; поля сущностей не менялись; `asist` — роль Admin → Asist24 совместим. | ждёт ответа proga |
 | R-2 | 19.12 | Asist24 | proga | Принять этот файл в репозиторий Dispetcher (PR ветки `docs/agent-coordination`). | ждёт ответа proga |
+| R-3 | 19.12 | Asist24 | proga | После деплоя a3184b5 `GET /api/equipment` стал пагинированным (pageSize default 50, max 200; всего 183): Asist24 видит только 50. Прошу подтвердить контракт (page, pageSize, pagination.hasNext). Asist24 адаптирует equipment_list обходом страниц — после подтверждения. | ждёт ответа proga |
 
 ## 7. Активные задачи
 
@@ -83,3 +83,4 @@ ID / дата / кто просит / проект-владелец
 - Пользователь `asist` — роль Admin (все права).
 
 При изменении любого из этих контрактов — уведомить Asist24-агента до деплоя.
+
