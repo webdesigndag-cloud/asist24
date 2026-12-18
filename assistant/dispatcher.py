@@ -224,6 +224,47 @@ def _require_department(cfg: dict, department: str | None) -> int:
     return _department_id(cfg, None)
 
 
+def department_name(cfg: dict, department_id: int) -> str:
+    for d in references(cfg).get("departments", []):
+        if int(d.get("id") or 0) == int(department_id or 0):
+            return str(d.get("name") or f"#{department_id}")
+    return f"#{department_id}"
+
+
+def rooms_for(cfg: dict, department_id: int) -> list[dict]:
+    """Справочник кабинетов отдела (DepartmentRooms ITSM)."""
+    data = _api(cfg, "GET", f"/api/reference/rooms?departmentId={int(department_id)}")
+    return data.get("data") or data.get("Data") or []
+
+
+def checked_room(cfg: dict, department_id: int, room: str | None) -> str:
+    """Кабинет должен быть в справочнике отдела. Возвращает каноническое название."""
+    value = (room or "").strip()
+    label = department_name(cfg, department_id)
+    try:
+        rooms = rooms_for(cfg, department_id)
+    except DispatcherError as exc:
+        print(f"[dispatcher] справочник кабинетов недоступен: {exc}")
+        return value
+    names = [str(r.get("roomNumber") or "").strip() for r in rooms if str(r.get("roomNumber") or "").strip()]
+    if not names:
+        return value or "—"
+    if not value or value in ("—", "-"):
+        raise DispatcherError(
+            f"не указан кабинет. Кабинеты отдела «{label}»: {', '.join(names)}")
+    needle = _norm(value)
+    for name in names:
+        if _norm(name) == needle:
+            return name
+    for name in names:
+        hay = _norm(name)
+        if hay and (needle in hay or hay in needle):
+            return name
+    raise DispatcherError(
+        f"кабинет «{value}» не найден в справочнике отдела «{label}». "
+        f"Уточните кабинет у собеседника; доступные кабинеты: {', '.join(names)}")
+
+
 def create_cartridge_request(cfg: dict, *, room: str, model: str,
                              description: str, priority: str = "normal",
                              issue_type: int = 0, department: str | None = None,
@@ -233,6 +274,7 @@ def create_cartridge_request(cfg: dict, *, room: str, model: str,
         raise DispatcherError(
             f"модель «{model}» не найдена в реестре картриджей — выберите из реестра")
     dept_id = _require_department(cfg, department)
+    room = checked_room(cfg, dept_id, room)
     equipment = match_printer(cfg, printer or "", room, dept_id)
     payload = {
         "departmentId": dept_id,
@@ -312,6 +354,7 @@ def create_repair_request(cfg: dict, *, room: str, description: str,
                           department: str | None = None,
                           request_type: int = 0, category: int = 0) -> dict:
     dept_id = _require_department(cfg, department)
+    room = checked_room(cfg, dept_id, room)
     payload = {
         "departmentId": dept_id,
         "room": room or "—",
