@@ -181,4 +181,34 @@ export function apply(ctx, config = {}) {
       return data.result;
     },
   })));
+
+  ctx.effect(() => ctx.tools.register(defineTool({
+    name: 'search_itsm_history',
+    description:
+      'Ищет по истории ITSM: заявки на картриджи, ремонт, закупки, техника, события перемещений. ' +
+      'Используй для вопросов «что было с этим принтером», «кто жаловался на похожее», ' +
+      '«какие были перемещения», «что за заявка CR-…». Возвращает номер, дату, статус, сниппет, ссылку. ' +
+      'Ссылайся на номер и дату из результата.',
+    parameters: {
+      query: { type: 'string', description: 'Слова для поиска (модель, кабинет, номер заявки, симптом)' },
+      kind: { type: 'string', description: 'Фильтр: cartridge | repair | procurement | equipment | event (необязательно)' },
+      limit: { type: 'integer', description: 'Сколько результатов вернуть (по умолчанию 5)' },
+    },
+    output: {
+      schema: { type: 'json' },
+      render: (_args, value) => {
+        if (!value || !value.results || !value.results.length) {
+          return [{ type: 'text', text: `По истории ITSM «${_args.query}» ничего не найдено.` }];
+        }
+        const lines = [`Найдено ${value.count} по истории ITSM «${value.query}»:`];
+        for (const r of value.results.slice(0, 10)) {
+          lines.push(`- [${r.kind}] ${r.number || '—'} · ${r.title || ''} · ${r.date || '—'} · ${r.status || '—'}\n  ${r.snippet || ''}${r.url ? `\n  ${r.url}` : ''}`);
+        }
+        return [{ type: 'text', text: lines.join('\n') }];
+      },
+    },
+    async execute(args, exec) {
+      return await call('search-itsm-history', { query: args.query, kind: args.kind, limit: args.limit }, exec && exec.signal);
+    },
+  })));
 }

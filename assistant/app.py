@@ -318,6 +318,26 @@ def init_db() -> None:
         """
     )
 
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS itsm_docs (
+            doc_key TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            number TEXT DEFAULT '',
+            title TEXT DEFAULT '',
+            body TEXT DEFAULT '',
+            department_id INTEGER,
+            equipment_id INTEGER,
+            equipment_title TEXT,
+            document_date TEXT,
+            status TEXT,
+            url TEXT,
+            synced_at TEXT
+        );
+        CREATE VIRTUAL TABLE IF NOT EXISTS itsm_fts USING fts5(doc_key UNINDEXED, title, body);
+        """
+    )
+
     # мягкие миграции: добавляем колонки, если их ещё нет
     added = ensure_columns(conn, "analyses", {
         "theses": "TEXT",
@@ -2887,6 +2907,23 @@ class Handler(BaseHTTPRequestHandler):
                     traceback.print_exc()
                     return self._json({"ok": False, "error": f"контекст: {exc}"}, 502)
 
+            if path == "/api/internal/tools/sync-itsm-history":
+                try:
+                    payload = self._body()
+                    return self._json({"ok": True, "result": sync_itsm_history(bool(payload.get("force")))})
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"история: {exc}"}, 502)
+
+            if path == "/api/internal/tools/search-itsm-history":
+                try:
+                    return self._json({"ok": True, **tool_search_itsm_history(self._body())})
+                except ValueError as exc:
+                    return self._json({"ok": False, "error": str(exc)}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"история: {exc}"}, 502)
+
             if path == "/api/internal/tools/retry-escalations":
                 try:
                     return self._json({"ok": True, "result": retry_escalations()})
@@ -3693,6 +3730,202 @@ def tool_context_digest(payload: dict | None = None) -> dict:
     if len(text) > 4500:
         text = text[:4500] + "\n…(сокращено)"
     return {"text": text, "chats": len(chats)}
+
+
+
+# ======== Гибридный RAG: история ITSM (FTS5) ========
+
+ITSM_WEB = "https://itsm.dana-medical.ru"
+HISTORY_SYNC_INTERVAL = 600
+
+
+def _itsm_doc_url(kind: str, item_id) -> str:
+    path = {"cartridge": "CartridgeRequests", "repair": "RepairRequests",
+            "procurement": "ProcurementRequests", "equipment": "Equipment"}.get(kind, "")
+    return f"{ITSM_WEB}/{path}/Details/{item_id}" if path and item_id else ""
+
+
+def _make_doc(kind, doc_key, number, title, body, **kw):
+    return {"doc_key": doc_key, "kind": kind, "number": str(number or ""),
+            "title": (title or "")[:300], "body": (body or "")[:5000], **kw}
+
+
+def _history_docs_from_api(cfg: dict) -> tuple:
+    """Собирает документы истории из доступных API ITSM. Возвращает (docs, errors, kinds)."""
+    docs = []
+    errors = []
+    kinds = {}
+    try:
+        for it in dispatcher.list_cartridge_requests(cfg):
+            num = it.get("requestNumber") or ""
+            body = " | ".join(str(x) for x in (
+                it.get("description"), "принтер: " + str(it.get("printerModel") or ""),
+                "картридж: " + str(it.get("cartridgeModelName") or ""),
+                "отдел: " + str(it.get("departmentName") or ""), "кабинет: " + str(it.get("room") or ""),
+                "тип: " + str(it.get("issueTypeName") or ""), "приоритет: " + str(it.get("priorityName") or ""),
+                "автор: " + str(it.get("userName") or ""), "статус: " + str(it.get("statusName") or ""),
+            ) if x and str(x).strip())
+            docs.append(_make_doc("cartridge", f"cartridge:{num or it.get('id')}", num,
+                                  f"Заявка на картридж {num} — {it.get('room') or ''} — {it.get('cartridgeModelName') or ''}",
+                                  body, department_id=it.get("departmentId"), equipment_id=it.get("printerId"),
+                                  equipment_title=it.get("printerModel"), document_date=str(it.get("createdAt") or "")[:19],
+                                  status=str(it.get("statusName") or ""), url=_itsm_doc_url("cartridge", it.get("id"))))
+        kinds["cartridge"] = sum(1 for d in docs if d["kind"] == "cartridge")
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"cartridge: {exc}")
+    try:
+        n0 = len(docs)
+        for it in dispatcher.list_repair_requests(cfg):
+            num = it.get("requestNumber") or ""
+            body = " | ".join(str(x) for x in (
+                it.get("faultDescription"), "техника: " + str(it.get("equipmentTitle") or ""),
+                it.get("inventoryNumber"), "отдел: " + str(it.get("departmentName") or ""),
+                "кабинет: " + str(it.get("room") or ""), "тип: " + str(it.get("requestTypeName") or ""),
+                "стадия: " + str(it.get("stageName") or ""), "диагностика: " + str(it.get("diagnosticResult") or ""),
+                "сервис: " + str(it.get("serviceCenterInfo") or ""), "отчёт: " + str(it.get("completionReport") or ""),
+                "приоритет: " + str(it.get("priorityName") or ""),
+            ) if x and str(x).strip())
+            docs.append(_make_doc("repair", f"repair:{num or it.get('id')}", num,
+                                  f"Ремонт {num} — {it.get('equipmentTitle') or ''} — {it.get('room') or ''}",
+                                  body, department_id=it.get("departmentId"), equipment_id=it.get("equipmentId"),
+                                  equipment_title=it.get("equipmentTitle"), document_date=str(it.get("createdAt") or "")[:19],
+                                  status=str(it.get("stageName") or ""), url=_itsm_doc_url("repair", it.get("id"))))
+        kinds["repair"] = len(docs) - n0
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"repair: {exc}")
+    try:
+        n0 = len(docs)
+        for it in dispatcher.list_procurement_requests(cfg):
+            num = it.get("requestNumber") or ""
+            body = " | ".join(str(x) for x in (
+                it.get("itemTitle"), it.get("justification"), it.get("specifications"),
+                "отдел: " + str(it.get("departmentName") or ""), "статус: " + str(it.get("statusName") or ""),
+                "кол-во: " + str(it.get("quantity") or ""),
+            ) if x and str(x).strip())
+            docs.append(_make_doc("procurement", f"procurement:{num or it.get('id')}", num,
+                                  f"Закупка {num} — {it.get('itemTitle') or ''}",
+                                  body, department_id=it.get("departmentId"), equipment_id=None,
+                                  equipment_title=it.get("itemTitle"), document_date=str(it.get("createdAt") or "")[:19],
+                                  status=str(it.get("statusName") or ""), url=_itsm_doc_url("procurement", it.get("id"))))
+        kinds["procurement"] = len(docs) - n0
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"procurement: {exc}")
+    try:
+        n0 = len(docs)
+        refs = dispatcher.references(cfg)
+        depts = {int(d.get("id") or 0): d.get("name") for d in refs.get("departments", [])}
+        for e in dispatcher.equipment_list(cfg):
+            dept = depts.get(int(e.get("departmentId") or 0), "")
+            body = " | ".join(str(x) for x in (
+                e.get("model"), e.get("categoryName"), "инв. номер: " + str(e.get("inventoryNumber") or ""),
+                "отдел: " + str(dept), "кабинет: " + str(e.get("room") or ""),
+                "открытый ремонт" if e.get("hasOpenRepair") else "",
+            ) if x and str(x).strip())
+            docs.append(_make_doc("equipment", f"equipment:{e.get('id')}", e.get("inventoryNumber") or "",
+                                  f"Техника: {e.get('model')} — {e.get('room') or ''} — {dept}",
+                                  body, department_id=e.get("departmentId"), equipment_id=e.get("id"),
+                                  equipment_title=e.get("model"), document_date="", status="",
+                                  url=_itsm_doc_url("equipment", e.get("id"))))
+        kinds["equipment"] = len(docs) - n0
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"equipment: {exc}")
+    try:
+        n0 = len(docs)
+        events = dispatcher.list_equipment_events(cfg)
+        for ev in events:
+            eid = ev.get("equipmentId")
+            body = " | ".join(str(x) for x in (
+                ev.get("typeName"), "техника: " + str(ev.get("model") or ev.get("equipmentTitle") or ""),
+                "инв. номер: " + str(ev.get("inventoryNumber") or ""),
+                "из: " + str(ev.get("fromDepartmentName") or "") + " каб. " + str(ev.get("fromRoom") or ""),
+                "в: " + str(ev.get("toDepartmentName") or "") + " каб. " + str(ev.get("toRoom") or ""),
+                "акт: " + str(ev.get("documentNumber") or ""), ev.get("comment") or "",
+                ev.get("userName") or "",
+            ) if x and str(x).strip())
+            docs.append(_make_doc("event", f"event:{ev.get('id')}", ev.get("documentNumber") or "",
+                                  f"Событие техники: {ev.get('typeName') or ''} — {ev.get('model') or ''} — {ev.get('toRoom') or ''}",
+                                  body, department_id=ev.get("toDepartmentId") or ev.get("fromDepartmentId"),
+                                  equipment_id=eid, equipment_title=ev.get("model"), document_date=str(ev.get("timestamp") or "")[:19],
+                                  status=str(ev.get("typeName") or ""), url=_itsm_doc_url("equipment", eid)))
+        kinds["event"] = len(docs) - n0
+    except Exception as exc:  # noqa: BLE001
+        if "404" not in str(exc):
+            errors.append(f"events: {exc}")
+    return docs, errors, kinds
+
+
+def sync_itsm_history(force: bool = False) -> dict:
+    """Синхронизирует историю ITSM в локальные itsm_docs + FTS5 (не чаще раза в 10 мин)."""
+    cfg = load_config()
+    ok, reason = dispatcher.enabled(cfg)
+    if not ok:
+        return {"ok": False, "error": reason}
+    now = time.time()
+    try:
+        last = float(_state_get("itsm_history_synced_at") or 0)
+    except ValueError:
+        last = 0.0
+    if not force and now - last < HISTORY_SYNC_INTERVAL:
+        return {"skipped": True, "ago": int(now - last)}
+    docs, errors, kinds = _history_docs_from_api(cfg)
+    conn = db()
+    conn.execute("DELETE FROM itsm_docs")
+    conn.execute("DELETE FROM itsm_fts")
+    stamp = now_iso()
+    for d in docs:
+        conn.execute(
+            """INSERT OR REPLACE INTO itsm_docs (doc_key, kind, number, title, body, department_id,
+                   equipment_id, equipment_title, document_date, status, url, synced_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (d["doc_key"], d["kind"], d.get("number", ""), d.get("title", ""), d.get("body", ""),
+             d.get("department_id"), d.get("equipment_id"), d.get("equipment_title"),
+             d.get("document_date", ""), d.get("status", ""), d.get("url", ""), stamp))
+        conn.execute("INSERT INTO itsm_fts (doc_key, title, body) VALUES (?,?,?)",
+                     (d["doc_key"], d.get("title", ""), d.get("body", "")))
+    conn.commit()
+    _state_set("itsm_history_synced_at", str(int(now)))
+    print(f"[history] synced docs={len(docs)} kinds={kinds} errors={errors}")
+    return {"docs": len(docs), "kinds": kinds, "errors": errors}
+
+
+def tool_search_itsm_history(payload: dict) -> dict:
+    """Поиск по истории ITSM (FTS5, морфологии нет — по словам)."""
+    query = str(payload.get("query") or "").strip()
+    if not query:
+        raise ValueError("query обязателен")
+    limit = int(payload.get("limit") or 5)
+    kind = str(payload.get("kind") or "").strip()
+    conn = db()
+    toks = re.findall(r"[0-9a-zа-яё]+", query.lower())
+    toks = [t for t in toks if len(t) >= 2][:12] or toks[:12]
+    if not toks:
+        return {"query": query, "count": 0, "results": []}
+    match = " OR ".join('"' + t + '"' for t in toks)
+    sql = """SELECT d.doc_key, d.kind, d.number, d.title, d.body, d.document_date, d.status, d.url,
+                    d.equipment_id, d.equipment_title,
+                    snippet(itsm_fts, 2, '[', ']', '…', 12) AS snip
+             FROM itsm_fts JOIN itsm_docs d ON d.doc_key = itsm_fts.doc_key
+             WHERE itsm_fts MATCH ?"""
+    args = [match]
+    if kind:
+        sql += " AND d.kind = ?"
+        args.append(kind)
+    sql += " ORDER BY bm25(itsm_fts) LIMIT ?"
+    args.append(max(1, min(limit, 20)))
+    try:
+        rows = conn.execute(sql, args).fetchall()
+    except sqlite3.OperationalError as exc:
+        print(f"[history] fts error: {exc}")
+        rows = []
+    results = [{"kind": r["kind"], "number": r["number"], "title": r["title"],
+                "date": r["document_date"], "status": r["status"], "url": r["url"],
+                "snippet": (r["snip"] or r["body"] or "")[:500],
+                "equipment_id": r["equipment_id"], "equipment": r["equipment_title"]}
+               for r in rows]
+    print(f"[history] search '{query}' -> {len(results)}")
+    return {"query": query, "count": len(results), "results": results}
+
+
 
 
 def main():

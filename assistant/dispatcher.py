@@ -496,6 +496,22 @@ def list_procurement_requests(cfg: dict) -> list:
     return _list_all(cfg, "/api/procurement-requests")
 
 
+def list_equipment_events(cfg: dict) -> list:
+    """История событий техники (R-7.2): /api/equipment-events?afterId=...; 404 → пустой список."""
+    out = []
+    after = 0
+    for _ in range(50):
+        data = _api(cfg, "GET", f"/api/equipment-events?afterId={after}&pageSize=200")
+        items = data.get("data") or []
+        out.extend(items)
+        if not (data.get("pagination") or {}).get("hasNext") or not items:
+            break
+        after = max(int(i.get("id") or 0) for i in items) or after
+        if after <= 0:
+            break
+    return out
+
+
 def ping(cfg: dict) -> dict:
     ok, reason = enabled(cfg)
     if not ok:

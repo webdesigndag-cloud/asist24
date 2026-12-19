@@ -52,6 +52,11 @@ def main():
             result["ticket_statuses_changed"] = (st.get("result") or {}).get("changed", 0)
         except Exception as exc:  # noqa: BLE001
             result["ticket_statuses_error"] = str(exc)[:200]
+        try:
+            hs = call("/api/internal/tools/sync-itsm-history", {})
+            result["history_sync"] = hs.get("result") or {}
+        except Exception as exc:  # noqa: BLE001
+            result["history_sync_error"] = str(exc)[:200]
     except Exception as exc:  # noqa: BLE001
         print(json.dumps({"error": str(exc), "action": "run"}, ensure_ascii=False))
         return 0
