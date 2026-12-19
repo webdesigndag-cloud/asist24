@@ -1,0 +1,5 @@
+# Роутинг моделей: этот overlay делает default-модель агента deepseek-v4-pro (для чатовых прогонов).
+- id: agent-default-model
+  config:
+    provider: deepseek-official
+    model: deepseek-v4-pro
