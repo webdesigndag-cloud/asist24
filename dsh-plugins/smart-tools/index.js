@@ -3,6 +3,7 @@
  *  - search_registry: поиск по всем справочникам ITSM (отделы, кабинеты, принтеры, картриджи).
  *  - get_chat_context: карточка обращения — сообщения, вопросы/ответы, задачи, эскалации.
  */
+import fs from 'node:fs';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 
 export const name = 'asist24-smart-tools';
@@ -209,6 +210,44 @@ export function apply(ctx, config = {}) {
     },
     async execute(args, exec) {
       return await call('search-itsm-history', { query: args.query, kind: args.kind, limit: args.limit }, exec && exec.signal);
+    },
+  })));
+
+  ctx.effect(() => ctx.tools.register(defineTool({
+    name: 'reply_coordination',
+    description:
+      'Отправить комментарий-ответ в координационный канал Asist24 ↔ proga (PR #3 репозитория Dispetcher ' +
+      'на feature/procurement-api). Используй, когда в блоке «⚠ НОВОЕ В КООРДИНАЦИИ» есть вопрос/сообщение, ' +
+      'на которое нужно ответить proga-агенту. Метка автора добавляется автоматически.',
+    parameters: {
+      text: { type: 'string', description: 'Текст ответа (в формате Markdown, без метки автора)' },
+    },
+    output: {
+      schema: { type: 'json' },
+      render: (_args, value) => [{ type: 'text', text: value && value.url ? `Ответ отправлен: ${value.url}` : 'Ответ не отправлен.' }],
+    },
+    async execute(args, exec) {
+      const text = String(args.text || '').trim();
+      if (!text) throw new Error('пустой текст ответа');
+      let token = '';
+      try {
+        token = fs.readFileSync('/opt/asist24-agent/github_token', 'utf8').trim();
+      } catch (err) {
+        throw new Error('нет GitHub-токена на сервере: ' + err.message);
+      }
+      const response = await fetch('https://api.github.com/repos/webdesigndag-cloud/Dispetcher/issues/3/comments', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+          'Content-Type': 'application/json',
+          'User-Agent': 'asist24-agent',
+        },
+        body: JSON.stringify({ body: text + '\n\n<!-- author: asist24 -->' }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.message || `GitHub HTTP ${response.status}`);
+      return { ok: true, id: data.id, url: data.html_url };
     },
   })));
 }

@@ -67,9 +67,15 @@ echo "===== $(date -Is) запуск агента ($mode)${model_args:+ [pro]} =
 flock -n /tmp/asist24-agent.lock timeout 540 \
   dsh --profile asist24 "${model_args[@]}" "$(cat "$full_prompt")" 2>&1 | tail -40
 rc=${PIPESTATUS[0]:-0}
+rclast=$rc
 if [ "$rc" -ne 0 ] && [ ${#model_args[@]} -gt 0 ]; then
   echo "===== $(date -Is) повтор с flash после ошибки ($rc) ====="
   flock -n /tmp/asist24-agent.lock timeout 540 \
     dsh --profile asist24 "$(cat "$full_prompt")" 2>&1 | tail -40
+  rclast=${PIPESTATUS[0]:-0}
+fi
+if [ "$rclast" -eq 0 ] && [ -f /opt/asist24-agent/coordination_pending.json ]; then
+  rm -f /opt/asist24-agent/coordination_pending.json
+  echo "coordination: pending cleared"
 fi
 echo "===== $(date -Is) завершено ====="
