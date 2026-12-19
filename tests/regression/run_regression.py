@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Регрессионный стенд Asist24 (оффлайн, без прод-данных и без LLM).
+
+Запуск:  python tools/regression/run_regression.py
+
+Что делает:
+  * поднимает мок ITSM на локальном порту из fixtures/itsm_snapshot.json
+    (departments, printers, cartridges, rooms, equipment — снимок 19.12.2026);
+  * открывает временную БД Asist24 (схема из app.init_db());
+  * гоняет сценарии из реальных инцидентов: поиск по реестрам, «приветствие — не ответ»,
+    повторные уточнения, закрытие answered-диалогов, пагинация equipment, re-login;
+  * печатает PASS/FAIL по каждому кейсу и сводку. Код возврата 1, если что-то упало.
+
+Добавлять кейсы — в список TESTS ниже (функция без аргументов, assert'ы внутри).
+"""
+import json
+import shutil
+import sys
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]           # D:\Asist
+sys.path.insert(0, str(ROOT / "assistant"))
+
+import app          # noqa: E402
+import dispatcher   # noqa: E402
+
+SNAPSHOT = json.loads((HERE / "fixtures" / "itsm_snapshot.json").read_text(encoding="utf-8"))
+SEEN_PATHS = []
+TMP = None
+CFG = None
+
+# ---------------------------------------------------------------- мок ITSM
+
+
+class ItsmHandler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        return
+
+    def _json(self, code, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        if self.path == "/api/auth/login":
+            return self._json(200, {"success": True, "token": "mock-token"})
+        return self._json(404, {"success": False, "message": "not found"})
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        SEEN_PATHS.append(u.path)
+
+        def ok(data):
+            return self._json(200, {"success": True, "data": data})
+
+        if u.path == "/api/reference/departments":
+            return ok(SNAPSHOT["departments"])
+        if u.path == "/api/reference/printers":
+            return self._json(200, {"success": True, "data": SNAPSHOT["printers"]})
+        if u.path == "/api/reference/cartridges":
+            return ok(SNAPSHOT["cartridges"])
+        if u.path == "/api/reference/rooms":
+            rooms = SNAPSHOT["rooms"]
+            if "departmentId" in q:
+                dep = int(q["departmentId"][0])
+                rooms = [r for r in rooms if int(r.get("departmentId") or 0) == dep]
+            return ok(rooms)
+        if u.path == "/api/equipment":
+            items = list(SNAPSHOT["equipment"])
+            if "departmentId" in q:
+                dep = int(q["departmentId"][0])
+                items = [e for e in items if int(e.get("departmentId") or 0) == dep]
+            if q.get("search"):
+                s = q["search"][0].lower()
+                items = [e for e in items if s in " ".join(str(e.get(k) or "") for k in ("model", "room", "inventoryNumber")).lower()]
+            try:
+                page = int(q.get("page", ["1"])[0])
+                page_size = int(q.get("pageSize", ["50"])[0])
+            except ValueError:
+                return self._json(400, {"success": False, "message": "bad page"})
+            page = max(1, page)
+            page_size = max(1, min(200, page_size))
+            total = len(items)
+            start = (page - 1) * page_size
+            chunk = items[start:start + page_size]
+            return self._json(200, {
+                "success": True,
+                "data": chunk,
+                "pagination": {"page": page, "pageSize": page_size, "totalCount": total,
+                               "totalPages": (total + page_size - 1) // page_size,
+                               "hasNext": start + page_size < total},
+            })
+        return self._json(404, {"success": False, "message": "not found"})
+
+
+# ---------------------------------------------------------------- окружение
+
+
+def setup():
+    global TMP, CFG
+    TMP = Path(tempfile.mkdtemp(prefix="asist-regression-"))
+    (TMP / "attachments").mkdir()
+    app.DATA = TMP
+    app.CONFIG_FILE = TMP / "config.json"
+    app.DB_FILE = TMP / "assistant.db"
+    app.ATTACH_DIR = TMP / "attachments"
+    app.init_db()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), ItsmHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    CFG = {
+        "dispatcher_enabled": True,
+        "dispatcher_url": f"http://127.0.0.1:{port}",
+        "dispatcher_login": "asist",
+        "dispatcher_password": "mock",
+        "dispatcher_token": "",
+        "dispatcher_department_id": 0,
+        "procurement_quantity": 3,
+    }
+    # все функции app читают конфиг через load_config — подменяем на тестовый словарь
+    app.load_config = lambda: CFG
+    return server
+
+
+# ---------------------------------------------------------------- кейсы
+
+
+def search(query):
+    return app.tool_search_registry({"query": query, "limit": 50})
+
+
+def test_search_buhgalteria_room_to_department():
+    """Инцидент 18.12: «бухгалтерия» — это кабинет отдела Офис, а не отдел."""
+    res = search("бухгалтерия")["results"]
+    assert res, "пусто"
+    top = res[0]
+    assert top["type"] == "room" and top["name"] == "Бухгалтерия", top
+    assert top.get("departmentName") == "Офис", top
+
+
+def test_search_dahadaeva_departments():
+    names = {r["name"] for r in search("Дахадаева")["results"] if r["type"] == "department"}
+    for exp in ("Офис", "Клиника", "Оптика Очевидно МАХ"):
+        assert exp in names, (exp, names)
+
+
+def test_search_p1102_equipment_184():
+    res = search("P1102")["results"]
+    hit = [r for r in res if r["type"] == "equipment" and r.get("id") == 184]
+    assert hit and hit[0].get("room") == "Бухгалтерия", res[:5]
+
+
+def test_search_ce285a_cartridge():
+    names = {r["name"] for r in search("CE285A")["results"] if r["type"] == "cartridge"}
+    assert "CE285A" in names, names
+
+
+def test_search_inventory_number():
+    res = search("INV-2026-00183")["results"]
+    assert any(r["type"] == "equipment" and r.get("id") == 184 for r in res), res[:5]
+
+
+def test_search_department_office():
+    res = search("Офис")["results"]
+    assert any(r["type"] == "department" and r.get("name") == "Офис" for r in res)
+
+
+def test_search_printer_models():
+    res = search("EPSON")["results"]
+    assert any(r["type"] == "printer" for r in res), res[:5]
+
+
+def _new_dialog(chat_id, question="Q?", messenger="whatsapp"):
+    conn = app.db()
+    cur = conn.execute(
+        "INSERT INTO dialogs (original_msg_id, messenger, chat_id, question, status, created_at) VALUES (0, ?, ?, ?, 'pending', ?)",
+        (messenger, chat_id, question, app.now_iso()))
+    conn.commit()
+    return cur.lastrowid
+
+
+def _dialog(did):
+    return app.db().execute("SELECT * FROM dialogs WHERE id=?", (did,)).fetchone()
+
+
+def test_greeting_is_not_answer():
+    """Инцидент 12.12: «Рашид здравствуйте» не должно закрывать вопрос."""
+    did = _new_dialog("reg-greet@lid")
+    n = app._match_dialogs(app.db(), "whatsapp", "reg-greet@lid", "Рашид здравствуйте", 1)
+    assert n == 0 and _dialog(did)["status"] == "pending", (_dialog(did)["status"], n)
+
+
+def test_filler_is_not_answer():
+    did = _new_dialog("reg-filler@lid")
+    for text in ("Ок", "Сейчас", "да", "+"):
+        assert app._match_dialogs(app.db(), "whatsapp", "reg-filler@lid", text, 2) == 0
+    assert _dialog(did)["status"] == "pending"
+
+
+def test_substantive_answer_closes_dialog():
+    did = _new_dialog("reg-answer@lid")
+    n = app._match_dialogs(app.db(), "whatsapp", "reg-answer@lid", "hp laserjet p1102\nв бухглатерии", 3)
+    d = _dialog(did)
+    assert n == 1 and d["status"] == "answered" and "p1102" in d["answer"], dict(d)
+
+
+def test_office_room_answer_closes_dialog():
+    did = _new_dialog("reg-office@lid")
+    n = app._match_dialogs(app.db(), "whatsapp", "reg-office@lid", "Офис, дахадаева 2 этаж, бухгалтерия", 4)
+    assert n == 1 and _dialog(did)["status"] == "answered"
+
+
+def test_counter_question_is_answer():
+    """«а какие есть?» — реплика собеседника, диалог считается отвеченным (агент решает дальше)."""
+    did = _new_dialog("reg-counter@lid")
+    n = app._match_dialogs(app.db(), "whatsapp", "reg-counter@lid", "а какие есть?", 5)
+    assert n == 1 and _dialog(did)["status"] == "answered"
+
+
+def test_clarification_duplicate_guard():
+    """Не задавать новый вопрос, пока висит открытый по этому чату."""
+    calls = []
+    orig = app._send_to_bridge
+    app._send_to_bridge = lambda cfg, messenger, chat_id, text: calls.append(text) or {"ok": True, "id": "m1"}
+    try:
+        r1 = app.tool_send_clarification({"messenger": "whatsapp", "chat_id": "reg-dup@lid", "question": "Первый вопрос?"})
+        assert r1["status"] == "pending" and len(calls) == 1
+        r2 = app.tool_send_clarification({"messenger": "whatsapp", "chat_id": "reg-dup@lid", "question": "Второй вопрос?"})
+        assert r2.get("duplicate") and r2["dialog_id"] == r1["dialog_id"], r2
+        assert len(calls) == 1, "повторный вопрос не должен уходить в чат"
+    finally:
+        app._send_to_bridge = orig
+
+
+def test_new_clarification_closes_answered_dialog():
+    """Инцидент 18.12 (петля): новый вопрос закрывает старый answered-диалог."""
+    conn = app.db()
+    old = conn.execute("SELECT id FROM dialogs WHERE chat_id='reg-dup@lid' ORDER BY id DESC LIMIT 1").fetchone()["id"]
+    conn.execute("UPDATE dialogs SET status='answered' WHERE id=?", (old,))
+    conn.commit()
+    calls = []
+    orig = app._send_to_bridge
+    app._send_to_bridge = lambda cfg, messenger, chat_id, text: calls.append(text) or {"ok": True, "id": "m2"}
+    try:
+        r = app.tool_send_clarification({"messenger": "whatsapp", "chat_id": "reg-dup@lid", "question": "Уточните, пожалуйста, отдел?"})
+        assert r["dialog_id"] != old and len(calls) == 1, r
+        assert _dialog(old)["status"] == "expired", _dialog(old)["status"]
+    finally:
+        app._send_to_bridge = orig
+
+
+def test_references_no_legacy_equipment_call():
+    """R-4: references() не должен дёргать /api/reference/equipment."""
+    SEEN_PATHS.clear()
+    dispatcher.references(CFG, force=True)
+    assert not any("reference/equipment" in p for p in SEEN_PATHS), SEEN_PATHS
+
+
+def test_equipment_list_covers_all_200():
+    """R-3: пагинация — видим все 200 единиц техники."""
+    got = dispatcher.equipment_list(CFG)
+    assert len(got) == len(SNAPSHOT["equipment"]) == 200, len(got)
+
+
+def test_equipment_list_page_loop_unit():
+    """R-3 unit: при hasNext=True обходим все страницы (pageSize=200)."""
+    calls = []
+    orig = dispatcher._api
+
+    def fake(cfg, method, path, payload=None):
+        calls.append(path)
+        if "page=1" in path:
+            return {"data": [{"id": 1}], "pagination": {"hasNext": True}}
+        return {"data": [{"id": 2}], "pagination": {"hasNext": False}}
+
+    dispatcher._api = fake
+    try:
+        assert [e["id"] for e in dispatcher.equipment_list(CFG)] == [1, 2]
+        assert all("pageSize=200" in c for c in calls), calls
+    finally:
+        dispatcher._api = orig
+
+
+def test_relogin_updates_token_and_cache():
+    """R-5: при 401 перелогин обновляет токен в cfg и сбрасывает кэш ссылок."""
+    seen = []
+
+    def fake_request(cfg, method, path, payload=None, token=None):
+        seen.append((path, token))
+        if path == "/api/auth/login":
+            return {"token": "NEW"}
+        if token == "OLD":
+            raise dispatcher.DispatcherError("HTTP 401: unauthorized")
+        return {"data": []}
+
+    orig = dispatcher._request
+    dispatcher._request = fake_request
+    cfg = {"dispatcher_login": "asist", "dispatcher_password": "x", "dispatcher_token": "OLD",
+           "dispatcher_refs": {"stale": 1}, "dispatcher_refs_at": 123}
+    try:
+        assert dispatcher._api(cfg, "GET", "/api/equipment?page=1") == {"data": []}
+        assert cfg["dispatcher_token"] == "NEW" and cfg["dispatcher_refs"] == {} and cfg["dispatcher_refs_at"] == 0
+    finally:
+        dispatcher._request = orig
+
+
+TESTS = [
+    ("search: бухгалтерия → кабинет Офиса", test_search_buhgalteria_room_to_department),
+    ("search: Дахадаева → отделы", test_search_dahadaeva_departments),
+    ("search: P1102 → техника 184 (Бухгалтерия)", test_search_p1102_equipment_184),
+    ("search: CE285A → картридж", test_search_ce285a_cartridge),
+    ("search: инв. номер INV-2026-00183", test_search_inventory_number),
+    ("search: отдел Офис", test_search_department_office),
+    ("search: принтеры EPSON", test_search_printer_models),
+    ("диалог: приветствие — не ответ", test_greeting_is_not_answer),
+    ("диалог: «ок/сейчас/да/+» — не ответ", test_filler_is_not_answer),
+    ("диалог: «hp laserjet p1102…» — ответ", test_substantive_answer_closes_dialog),
+    ("диалог: «Офис, бухгалтерия» — ответ", test_office_room_answer_closes_dialog),
+    ("диалог: встречный вопрос — ответ", test_counter_question_is_answer),
+    ("уточнения: дубль не отправляется", test_clarification_duplicate_guard),
+    ("уточнения: новый вопрос закрывает answered", test_new_clarification_closes_answered_dialog),
+    ("R-4: нет вызова /api/reference/equipment", test_references_no_legacy_equipment_call),
+    ("R-3: equipment_list = 200 (пагинация)", test_equipment_list_covers_all_200),
+    ("R-3 unit: обход страниц", test_equipment_list_page_loop_unit),
+    ("R-5: re-login обновляет токен/кэш", test_relogin_updates_token_and_cache),
+]
+
+
+def main():
+    server = setup()
+    passed = failed = 0
+    fails = []
+    for name, fn in TESTS:
+        try:
+            fn()
+            passed += 1
+            print(f"  PASS  {name}")
+        except Exception as exc:  # noqa: BLE001
+            failed += 1
+            fails.append((name, repr(exc)))
+            print(f"  FAIL  {name}: {exc!r}")
+    server.shutdown()
+    shutil.rmtree(TMP, ignore_errors=True)
+    print(f"\nИтог: {passed}/{passed + failed} PASS" + (f", FAIL: {len(fails)}" if fails else ""))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1677,8 +1677,19 @@ def _match_dialogs(conn, messenger: str, chat_id, text: str, msg_id: int | None)
               "да", "нет", "ага", "угу", "+"}
     words = "".join(ch for ch in (text or "").lower() if ch.isalnum() or ch.isspace())
     stripped = " ".join(words.split())
-    if not stripped or stripped in filler or (len(stripped) < 25 and
-            any(stripped.startswith(word) for word in ("здравствуй", "привет", "добрый", "спасибо"))):
+    greeting_words = {"здравствуйте", "здравствуй", "привет", "добрый", "доброе", "доброго",
+                      "день", "вечер", "утро", "спасибо", "времени", "суток"}
+    tokens = stripped.split()
+    is_greeting = (not stripped) or stripped in filler
+    if not is_greeting and tokens and any(t in greeting_words for t in tokens):
+        other = [t for t in tokens if t not in greeting_words]
+        if len(other) <= 1:
+            # «Рашид здравствуйте», «Добрый день, Амина» — имя + приветствие, не ответ
+            is_greeting = True
+    if not is_greeting and len(stripped) < 25 and any(
+            stripped.startswith(word) for word in ("здравствуй", "привет", "добрый", "спасибо")):
+        is_greeting = True
+    if is_greeting:
         print(f"[dialog] сообщение «{(text or '')[:40]}» — приветствие, не ответ")
         return 0
     row = conn.execute(
@@ -3148,7 +3159,7 @@ def tool_search_registry(payload: dict) -> dict:
                                                c.get("colorName"), c.get("consumableTypeName")))
         add("cartridge", c.get("id"), c.get("modelName"), hay, {
             "inStock": c.get("inStock"), "manufacturer": c.get("manufacturer"),
-            "color": c.get("colorName"), "type": c.get("consumableTypeName"),
+            "color": c.get("colorName"), "consumableType": c.get("consumableTypeName"),
         })
 
     out.sort(key=lambda x: -x["score"])

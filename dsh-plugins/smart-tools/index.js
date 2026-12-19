@@ -55,7 +55,7 @@ export function apply(ctx, config = {}) {
           } else if (r.type === 'equipment') {
             lines.push(`- [техника id ${r.id}] ${r.name}; ${r.categoryName || ''}; каб. ${r.room || '—'}; отдел: ${r.departmentName || r.departmentId}; инв. ${r.inventoryNumber || '—'}${r.hasOpenRepair ? '; есть открытый ремонт' : ''}`);
           } else if (r.type === 'cartridge') {
-            lines.push(`- [картридж id ${r.id}] ${r.name}; на складе: ${r.inStock}; ${r.color || ''} ${r.type || ''}`);
+            lines.push(`- [картридж id ${r.id}] ${r.name}; на складе: ${r.inStock}; ${r.color || ''} ${r.consumableType || ''}`);
           }
         }
         return [{ type: 'text', text: lines.join('\n') }];
