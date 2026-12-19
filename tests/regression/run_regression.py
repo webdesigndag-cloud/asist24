@@ -315,6 +315,25 @@ def test_relogin_updates_token_and_cache():
         dispatcher._request = orig
 
 
+def test_history_search_prefix_and_fallback():
+    """RAG: префиксы под морфологию (жалобы→жалоба) + LIKE-fallback по подстроке (1102→P1102)."""
+    conn = app.db()
+    conn.execute("DELETE FROM itsm_docs")
+    conn.execute("DELETE FROM itsm_fts")
+    conn.execute(
+        "INSERT INTO itsm_docs (doc_key, kind, number, title, body, document_date, status, url) "
+        "VALUES ('test:1','repair','REP-1','Ремонт принтера HP LaserJet P1102','Жалоба: не работает после замены картриджа CE285A','2026-12-19','Новая','')")
+    conn.execute(
+        "INSERT INTO itsm_fts (doc_key, title, body) VALUES ('test:1','Ремонт принтера HP LaserJet P1102','Жалоба: не работает после замены картриджа CE285A')")
+    conn.commit()
+    r = app.tool_search_itsm_history({"query": "жалобы"})
+    assert r["count"] >= 1, r
+    r2 = app.tool_search_itsm_history({"query": "1102"})
+    assert r2["count"] >= 1, r2
+    r3 = app.tool_search_itsm_history({"query": "CE285A", "kind": "repair"})
+    assert r3["count"] >= 1, r3
+
+
 TESTS = [
     ("search: бухгалтерия → кабинет Офиса", test_search_buhgalteria_room_to_department),
     ("search: Дахадаева → отделы", test_search_dahadaeva_departments),
@@ -334,6 +353,7 @@ TESTS = [
     ("R-3: equipment_list = 200 (пагинация)", test_equipment_list_covers_all_200),
     ("R-3 unit: обход страниц", test_equipment_list_page_loop_unit),
     ("R-5: re-login обновляет токен/кэш", test_relogin_updates_token_and_cache),
+    ("RAG: префиксы + LIKE-fallback поиска истории", test_history_search_prefix_and_fallback),
 ]
 
 

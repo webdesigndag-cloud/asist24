@@ -3888,8 +3888,20 @@ def sync_itsm_history(force: bool = False) -> dict:
     return {"docs": len(docs), "kinds": kinds, "errors": errors}
 
 
+def _history_fts_query(tokens: list) -> str:
+    """FTS5-запрос: точные слова + усечённые префиксы (грубая морфология: жалобы→жалоб*, принтер→принт*)."""
+    parts = set()
+    for t in tokens:
+        parts.add('"' + t + '"')
+        if len(t) >= 5:
+            parts.add('"' + t[:-1] + '"*')
+        if len(t) >= 7:
+            parts.add('"' + t[:-2] + '"*')
+    return " OR ".join(sorted(parts))
+
+
 def tool_search_itsm_history(payload: dict) -> dict:
-    """Поиск по истории ITSM (FTS5, морфологии нет — по словам)."""
+    """Поиск по истории ITSM: FTS5 (префиксы под морфологию) + LIKE-fallback по подстроке."""
     query = str(payload.get("query") or "").strip()
     if not query:
         raise ValueError("query обязателен")
@@ -3900,7 +3912,7 @@ def tool_search_itsm_history(payload: dict) -> dict:
     toks = [t for t in toks if len(t) >= 2][:12] or toks[:12]
     if not toks:
         return {"query": query, "count": 0, "results": []}
-    match = " OR ".join('"' + t + '"' for t in toks)
+    match = _history_fts_query(toks)
     sql = """SELECT d.doc_key, d.kind, d.number, d.title, d.body, d.document_date, d.status, d.url,
                     d.equipment_id, d.equipment_title,
                     snippet(itsm_fts, 2, '[', ']', '…', 12) AS snip
@@ -3922,6 +3934,31 @@ def tool_search_itsm_history(payload: dict) -> dict:
                 "snippet": (r["snip"] or r["body"] or "")[:500],
                 "equipment_id": r["equipment_id"], "equipment": r["equipment_title"]}
                for r in rows]
+    if not results:
+        # fallback: подстрока в любом месте слова (например «1102» → «P1102», «лазер» → «ЛазерJet»)
+        clauses = " OR ".join("(d.title LIKE ? OR d.body LIKE ?)" for _ in toks)
+        sql2 = ("SELECT d.kind, d.number, d.title, d.body, d.document_date, d.status, d.url, "
+                "d.equipment_id, d.equipment_title FROM itsm_docs d WHERE (" + clauses + ")")
+        args2 = []
+        for t in toks:
+            args2 += ["%" + t + "%", "%" + t + "%"]
+        if kind:
+            sql2 += " AND d.kind = ?"
+            args2.append(kind)
+        sql2 += " LIMIT ?"
+        args2.append(max(1, min(limit, 20)))
+        try:
+            rows2 = conn.execute(sql2, args2).fetchall()
+        except sqlite3.OperationalError as exc:
+            print(f"[history] like error: {exc}")
+            rows2 = []
+        results = [{"kind": r["kind"], "number": r["number"], "title": r["title"],
+                    "date": r["document_date"], "status": r["status"], "url": r["url"],
+                    "snippet": (r["body"] or "")[:500],
+                    "equipment_id": r["equipment_id"], "equipment": r["equipment_title"]}
+                   for r in rows2]
+        if results:
+            print(f"[history] search '{query}' -> LIKE fallback {len(results)}")
     print(f"[history] search '{query}' -> {len(results)}")
     return {"query": query, "count": len(results), "results": results}
 
