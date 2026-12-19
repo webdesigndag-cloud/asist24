@@ -48,7 +48,16 @@ if [ "$runs_today" -ge "$LLM_DAILY_LIMIT" ]; then
   exit 0
 fi
 
+# Автоконтекст: короткая шапка активных обращений в каждый промт
+ctx_file=/tmp/asist24-context.txt
+python3 /opt/asist24-agent/build_context.py > "$ctx_file" 2>/dev/null || true
+full_prompt=/tmp/asist24-prompt-full.txt
+cat "$prompt_file" > "$full_prompt"
+if [ -s "$ctx_file" ]; then
+  { echo; echo "---"; cat "$ctx_file"; } >> "$full_prompt"
+fi
+
 echo "===== $(date -Is) запуск агента ($mode) ====="
 flock -n /tmp/asist24-agent.lock timeout 540 \
-  dsh --profile asist24 "$(cat "$prompt_file")" 2>&1 | tail -40
+  dsh --profile asist24 "$(cat "$full_prompt")" 2>&1 | tail -40
 echo "===== $(date -Is) завершено ====="

@@ -2880,6 +2880,13 @@ class Handler(BaseHTTPRequestHandler):
                     traceback.print_exc()
                     return self._json({"ok": False, "error": f"перемещение: {exc}"}, 502)
 
+            if path == "/api/internal/tools/context-digest":
+                try:
+                    return self._json({"ok": True, **tool_context_digest(self._body())})
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"контекст: {exc}"}, 502)
+
             if path == "/api/internal/tools/retry-escalations":
                 try:
                     return self._json({"ok": True, "result": retry_escalations()})
@@ -3638,6 +3645,54 @@ def tool_move_equipment(payload: dict) -> dict:
             "to_department": result.get("toDepartmentName") or to_department, "to_room": result.get("toRoom") or to_room,
             "moved_ids": result.get("movedIds") or [], "comment": comment}
 
+
+
+
+def tool_context_digest(payload: dict | None = None) -> dict:
+    """Автошапка активных обращений для промта (без вызова LLM)."""
+    payload = payload or {}
+    conn = db()
+    rows = conn.execute("SELECT messenger, chat_id FROM dialogs ORDER BY id DESC LIMIT 60").fetchall()
+    chats = []
+    for r in rows:
+        key = (r["messenger"], r["chat_id"])
+        if key not in chats:
+            chats.append(key)
+        if len(chats) >= 3:
+            break
+    if not chats:
+        return {"text": "АВТОКОНТЕКСТ: активных обращений нет.", "chats": 0}
+    parts = [
+        "АВТОКОНТЕКСТ ОБРАЩЕНИЙ (автоматически, " + now_iso()[:16].replace("T", " ") + "; свежие данные из БД).",
+        "Это текущее состояние — не задавай уже заданные вопросы. Детали — get_chat_context.",
+        "",
+    ]
+    for messenger, chat_id in chats:
+        try:
+            ctx = tool_get_chat_context({"chat_id": chat_id, "messenger": messenger, "limit": 10})
+        except Exception:  # noqa: BLE001
+            continue
+        head = f"— {messenger} {chat_id}"
+        if ctx.get("person"):
+            head += f" ({ctx['person']})"
+        parts.append(head)
+        for d in (ctx.get("dialogs") or [])[:4]:
+            q = (d.get("question") or "").replace("\n", " ")[:180]
+            a = (d.get("answer") or "").replace("\n", " ")[:120] or "—"
+            parts.append(f"   диалог #{d['id']} [{d['status']}]: В: {q} | О: {a}")
+        for m in (ctx.get("messages") or [])[:3]:
+            parts.append("   сообщ: " + str(m.get("ts") or "")[:16] + " " + (m.get("body") or "").replace("\n", " ")[:160])
+        for t in (ctx.get("tasks") or [])[:5]:
+            parts.append(f"   задача #{t['id']}{' (готова)' if t.get('done') else ''}: {(t.get('text') or '')[:120]}")
+        for t in (ctx.get("tickets") or [])[:5]:
+            parts.append(f"   заявка {t.get('number')} [{t.get('last_status_name') or 'новая'}]")
+        for e in (ctx.get("escalations") or [])[:2]:
+            parts.append(f"   эскалация #{e['id']} [{e.get('status')}]: {(e.get('reason') or '')[:100]}")
+        parts.append("")
+    text = "\n".join(parts).strip()
+    if len(text) > 4500:
+        text = text[:4500] + "\n…(сокращено)"
+    return {"text": text, "chats": len(chats)}
 
 
 def main():
