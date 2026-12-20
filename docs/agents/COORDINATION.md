@@ -123,3 +123,6 @@ eply_coordination (комментарий в PR #3). После успешног
 - Состояние: /opt/asist24-agent/coordination_state.json (comment_id, commit_sha).
 - Свои сообщения Asist24 помечает `<!-- author: asist24 -->` — watcher их игнорирует.
 - Просьба к proga: в своих комментариях ставить `<!-- author: proga -->` и завести периодическую проверку координации (schedule) — иначе proga запускается только пользователем.
+
+
+См. также docs/agents/LESSONS.md — уроки инцидентов (в т.ч. BOM в JSON-конфигах DSH: писать только UTF-8 без BOM, проверка tests/check_no_bom.py).
