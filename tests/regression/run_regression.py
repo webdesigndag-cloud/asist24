@@ -34,6 +34,7 @@ SNAPSHOT = json.loads((HERE / "fixtures" / "itsm_snapshot.json").read_text(encod
 SEEN_PATHS = []
 TMP = None
 CFG = None
+REPAIR_REQUESTS = []
 
 # ---------------------------------------------------------------- мок ITSM
 
@@ -53,6 +54,24 @@ class ItsmHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path == "/api/auth/login":
             return self._json(200, {"success": True, "token": "mock-token"})
+        if self.path == "/api/repair-requests":
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+            except Exception:
+                body = {}
+            if (not body.get("departmentId") or not str(body.get("room") or "").strip()
+                    or not str(body.get("faultDescription") or "").strip()):
+                return self._json(400, {"success": False, "message": "Заполните отдел, кабинет и описание поломки."})
+            rec = {"id": 1000 + len(REPAIR_REQUESTS),
+                   "requestNumber": "REP-2026-%04d" % (len(REPAIR_REQUESTS) + 1),
+                   "createdAt": "2026-12-20T09:00:00", "departmentId": body.get("departmentId"),
+                   "departmentName": "Офис", "room": body.get("room"), "equipmentId": body.get("equipmentId"),
+                   "equipmentTitle": body.get("equipmentTitle"), "stage": 0, "stageName": "Новая",
+                   "isClosed": False, "faultDescription": body.get("faultDescription")}
+            REPAIR_REQUESTS.append(rec)
+            return self._json(200, {"success": True, "data": rec,
+                                    "message": "Заявка " + rec["requestNumber"] + " зарегистрирована"})
         return self._json(404, {"success": False, "message": "not found"})
 
     def do_GET(self):
@@ -75,6 +94,10 @@ class ItsmHandler(BaseHTTPRequestHandler):
                 dep = int(q["departmentId"][0])
                 rooms = [r for r in rooms if int(r.get("departmentId") or 0) == dep]
             return ok(rooms)
+        if u.path == "/api/repair-requests":
+            return self._json(200, {"success": True, "data": list(REPAIR_REQUESTS),
+                                    "pagination": {"page": 1, "pageSize": 50, "totalCount": len(REPAIR_REQUESTS),
+                                                   "totalPages": 1, "hasNext": False}})
         if u.path == "/api/equipment":
             items = list(SNAPSHOT["equipment"])
             if "departmentId" in q:
@@ -334,6 +357,42 @@ def test_history_search_prefix_and_fallback():
     assert r3["count"] >= 1, r3
 
 
+def test_repair_e2e_mock():
+    """Ремонт end-to-end на моке: создание REP → трекинг → смена стадии → чат → закрытие."""
+    REPAIR_REQUESTS.clear()
+    conn = app.db()
+    conn.execute("DELETE FROM ticket_tracking")
+    conn.commit()
+    sent = []
+    orig = app._send_to_bridge
+    app._send_to_bridge = lambda cfg, m, c, t: sent.append((m, c, t)) or {"ok": True}
+    try:
+        r = app.tool_create_dispatch_ticket({
+            "type": "repair", "department": "Офис", "location": "Бухгалтерия",
+            "model": "HP LaserJet P1102", "description": "Не печатает после замены картриджа",
+            "chat_id": "reg-repair@lid", "messenger": "whatsapp", "ref": "reg-repair:1",
+        })
+        num = r.get("ticket_id") or ""
+        assert num.startswith("REP-2026-"), r
+        assert REPAIR_REQUESTS and REPAIR_REQUESTS[0].get("equipmentId") == 184, REPAIR_REQUESTS
+        row = conn.execute("SELECT * FROM ticket_tracking WHERE number=?", (num,)).fetchone()
+        assert row and row["ticket_kind"] == "repair" and row["closed"] == 0, dict(row) if row else None
+
+        c1 = app.check_ticket_statuses()
+        assert c1["changed"] >= 1, c1
+        REPAIR_REQUESTS[0]["stageName"] = "В работе"
+        c2 = app.check_ticket_statuses()
+        assert c2["changed"] >= 1, c2
+        assert any("В работе" in t for _, _, t in sent), sent
+        REPAIR_REQUESTS[0]["stageName"] = "Выполнена"
+        REPAIR_REQUESTS[0]["isClosed"] = True
+        c3 = app.check_ticket_statuses()
+        assert c3["changed"] >= 1, c3
+        assert conn.execute("SELECT closed FROM ticket_tracking WHERE number=?", (num,)).fetchone()["closed"] == 1
+    finally:
+        app._send_to_bridge = orig
+
+
 TESTS = [
     ("search: бухгалтерия → кабинет Офиса", test_search_buhgalteria_room_to_department),
     ("search: Дахадаева → отделы", test_search_dahadaeva_departments),
@@ -354,6 +413,7 @@ TESTS = [
     ("R-3 unit: обход страниц", test_equipment_list_page_loop_unit),
     ("R-5: re-login обновляет токен/кэш", test_relogin_updates_token_and_cache),
     ("RAG: префиксы + LIKE-fallback поиска истории", test_history_search_prefix_and_fallback),
+    ("РЕМОНТ e2e (мок): REP → трекинг → стадия → чат → закрытие", test_repair_e2e_mock),
 ]
 
 

@@ -3685,6 +3685,24 @@ def tool_move_equipment(payload: dict) -> dict:
 
 
 
+def _case_stage(ctx: dict) -> str:
+    """Вычисляемая стадия кейса по данным чата (state machine-каркас для автоконтекста)."""
+    dialogs = ctx.get("dialogs") or []
+    tickets = ctx.get("tickets") or []
+    esc = ctx.get("escalations") or []
+    if any(d.get("status") == "pending" for d in dialogs):
+        return "ждём ответа на уточнение"
+    if any(d.get("status") == "answered" for d in dialogs):
+        return "получен ответ — обработать"
+    open_t = [t for t in tickets if not t.get("closed")]
+    if open_t:
+        return "заявка в работе: " + ", ".join(
+            f"{t.get('number')} ({t.get('last_status_name') or '—'})" for t in open_t[:3])
+    if any(str(e.get("status")) in ("open", "pending", "new") for e in esc):
+        return "эскалация (ждём устранения)"
+    return "нет активного кейса"
+
+
 def tool_context_digest(payload: dict | None = None) -> dict:
     """Автошапка активных обращений для промта (без вызова LLM)."""
     payload = payload or {}
@@ -3713,6 +3731,7 @@ def tool_context_digest(payload: dict | None = None) -> dict:
         if ctx.get("person"):
             head += f" ({ctx['person']})"
         parts.append(head)
+        parts.append("   СТАДИЯ: " + _case_stage(ctx))
         for d in (ctx.get("dialogs") or [])[:4]:
             q = (d.get("question") or "").replace("\n", " ")[:180]
             a = (d.get("answer") or "").replace("\n", " ")[:120] or "—"
