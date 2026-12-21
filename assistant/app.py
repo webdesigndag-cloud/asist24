@@ -4208,7 +4208,8 @@ def tool_web_search(payload: dict) -> dict:
             r["store"] = _web_store(u)
             clean.append(r)
         results = clean[:limit]
-        _WEB_CACHE[cache_key] = (now, results)
+        if results:
+            _WEB_CACHE[cache_key] = (now, results)
         if errors:
             print(f"[web] ошибки: {errors}")
     for r in results:
