@@ -4020,6 +4020,26 @@ def tool_search_itsm_history(payload: dict) -> dict:
 
 # ======== Веб-поиск (DuckDuckGo Lite) для вопросов о ценах ========
 
+WEB_PRICE_DOMAINS = (
+    ("DNS", "dns-shop.ru"),
+    ("Яндекс Маркет", "market.yandex.ru"),
+    ("Авито", "avito.ru"),
+    ("Ozon", "ozon.ru"),
+    ("Wildberries", "wildberries.ru"),
+)
+_WEB_CACHE = {}
+
+
+def _web_store(url: str) -> str:
+    """Название магазина, если домен в белом списке, иначе пустая строка."""
+    from urllib.parse import urlparse
+    host = (urlparse(url).hostname or "").lower()
+    for name, dom in WEB_PRICE_DOMAINS:
+        if host == dom or host.endswith("." + dom):
+            return name
+    return ""
+
+
 def _parse_ddg_lite(page: str, limit: int = 5) -> list:
     """Разбирает HTML lite.duckduckgo.com в список {title, url, snippet}."""
     import html as _html
@@ -4051,26 +4071,142 @@ def _parse_ddg_lite(page: str, limit: int = 5) -> list:
     return out
 
 
-def tool_web_search(payload: dict) -> dict:
-    """Поиск в интернете (DuckDuckGo Lite) — для цен на предметы из переписки."""
-    query = str(payload.get("query") or "").strip()
-    if not query:
-        raise ValueError("query обязателен")
-    limit = max(1, min(int(payload.get("limit") or 5), 10))
-    url = "https://lite.duckduckgo.com/lite/?q=" + quote(query)
+def _json_object_at(text: str, start: int):
+    """Возвращает сбалансированный JSON-объект, начинающийся с text[start] == '{'."""
+    depth = 0
+    in_str = False
+    esc = False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return text[start:i + 1]
+    return None
+
+
+def _parse_yandex_market(page: str, limit: int = 5) -> list:
+    """Достаёт оферты (title, price) из HTML Яндекс Маркета (data-zone-data)."""
+    import html as _html
+    import json as _json
+    decoded = _html.unescape(page)
+    out = []
+    seen = set()
+    for m in re.finditer(r'data-zone-data="\{', decoded):
+        chunk = _json_object_at(decoded, m.end() - 1)
+        if not chunk:
+            continue
+        try:
+            d = _json.loads(chunk)
+        except Exception:  # noqa: BLE001
+            continue
+        if d.get("type") != "offer":
+            continue
+        title = str(d.get("title") or "").strip()
+        price = d.get("price")
+        model_id = d.get("modelId")
+        if not title or price in (None, "") or not model_id:
+            continue
+        url = f"https://market.yandex.ru/product/{model_id}"
+        if url in seen:
+            continue
+        seen.add(url)
+        out.append({"title": title[:240], "url": url,
+                    "snippet": f"цена {price} ₽ · Яндекс Маркет"})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _ddg_search(query: str, limit: int = 10) -> list:
+    """DuckDuckGo Lite; бросает RuntimeError, если антибот/ошибка."""
+    url = "https://lite.duckduckgo.com/lite/?q=" + quote(query) + "&kl=ru-ru"
     req = urllib.request.Request(url, headers={
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                       "(KHTML, like Gecko) Chrome/120 Safari/537.36",
         "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8"})
-    try:
-        with urllib.request.urlopen(req, timeout=25) as resp:
-            page = resp.read().decode("utf-8", "replace")
-    except Exception as exc:  # noqa: BLE001
-        print(f"[web] поиск не удался: {exc}")
-        return {"query": query, "count": 0, "results": [], "error": str(exc)[:200]}
-    results = _parse_ddg_lite(page, limit)
-    print(f"[web] search '{query}' -> {len(results)}")
-    return {"query": query, "count": len(results), "results": results}
+    with urllib.request.urlopen(req, timeout=25) as resp:
+        page = resp.read().decode("utf-8", "replace")
+    low = page.lower()
+    if "anomaly-modal" in low or "challenge" in low:
+        raise RuntimeError("DuckDuckGo просит капчу (антибот)")
+    return _parse_ddg_lite(page, limit)
+
+
+def _yandex_market_search(query: str, limit: int = 5) -> list:
+    url = "https://market.yandex.ru/search?text=" + quote(query)
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                      "(KHTML, like Gecko) Chrome/120 Safari/537.36",
+        "Accept-Language": "ru-RU,ru;q=0.9"})
+    with urllib.request.urlopen(req, timeout=25) as resp:
+        page = resp.read().decode("utf-8", "replace")
+    return _parse_yandex_market(page, limit)
+
+
+def tool_web_search(payload: dict) -> dict:
+    """Поиск цен ТОЛЬКО по 5 магазинам: DNS, Яндекс Маркет, Авито, Ozon, Wildberries.
+
+    DDG Lite → фильтр по белому списку; при антиботе/пусто → Яндекс Маркет напрямую.
+    """
+    query = str(payload.get("query") or "").strip()
+    if not query:
+        raise ValueError("query обязателен")
+    limit = max(1, min(int(payload.get("limit") or 5), 10))
+    cache_key = query.lower()
+    now = time.time()
+    hit = _WEB_CACHE.get(cache_key)
+    errors = []
+    results = []
+    if hit and now - hit[0] < 1800:
+        results = hit[1]
+    else:
+        sites = " OR ".join("site:" + dom for _, dom in WEB_PRICE_DOMAINS)
+        for qq in (f"{query} ({sites})", query):
+            try:
+                raw = _ddg_search(qq, 20)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(str(exc)[:120])
+                continue
+            results = [r for r in raw if _web_store(r.get("url", ""))]
+            if results:
+                break
+        if not results:
+            try:
+                results = _yandex_market_search(query, limit)
+            except Exception as exc:  # noqa: BLE001
+                errors.append("Яндекс Маркет: " + str(exc)[:120])
+        clean = []
+        seen = set()
+        for r in results:
+            u = r.get("url", "")
+            if u in seen:
+                continue
+            seen.add(u)
+            r = dict(r)
+            r["store"] = _web_store(u)
+            clean.append(r)
+        results = clean[:limit]
+        _WEB_CACHE[cache_key] = (now, results)
+        if errors:
+            print(f"[web] ошибки: {errors}")
+    for r in results:
+        r.setdefault("store", _web_store(r.get("url", "")))
+    print(f"[web] search '{query}' -> {len(results)} (только 5 магазинов)")
+    return {"query": query, "count": len(results), "results": results,
+            "restricted_to": [name for name, _ in WEB_PRICE_DOMAINS]}
 
 
 def main():

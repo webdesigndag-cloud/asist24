@@ -224,6 +224,22 @@ def test_web_search_parser():
     assert r and r[0]["url"] == "https://example.ru/cart" and "669" in r[0]["snippet"], r
 
 
+def test_web_whitelist():
+    assert app._web_store("https://www.dns-shop.ru/catalog/x") == "DNS"
+    assert app._web_store("https://market.yandex.ru/product/1") == "Яндекс Маркет"
+    assert app._web_store("https://www.avito.ru/x") == "Авито"
+    assert app._web_store("https://www.ozon.ru/x") == "Ozon"
+    assert app._web_store("https://www.wildberries.ru/x") == "Wildberries"
+    assert app._web_store("https://www.idealo.de/x") == ""
+
+
+def test_parse_yandex_market():
+    page = ('<div data-zone-data="{&quot;type&quot;:&quot;offer&quot;,&quot;price&quot;:440,'
+            '&quot;title&quot;:&quot;Картридж CE285A&quot;,&quot;modelId&quot;:5741407352}"></div>')
+    r = app._parse_yandex_market(page, 5)
+    assert r and r[0]["snippet"].startswith("цена 440") and "5741407352" in r[0]["url"], r
+
+
 def _new_dialog(chat_id, question="Q?", messenger="whatsapp"):
     conn = app.db()
     cur = conn.execute(
@@ -435,6 +451,8 @@ TESTS = [
     ("RAG: префиксы + LIKE-fallback поиска истории", test_history_search_prefix_and_fallback),
     ("search: организации Глаз Алмаз / Детский Абилити Центр / Дана", test_search_by_organization),
     ("web_search: парсер DDG Lite (цена в сниппете, uddg→url)", test_web_search_parser),
+    ("web_search: белый список 5 магазинов", test_web_whitelist),
+    ("web_search: парсер Яндекс Маркета", test_parse_yandex_market),
     ("РЕМОНТ e2e (мок): REP → трекинг → стадия → чат → закрытие", test_repair_e2e_mock),
 ]
 

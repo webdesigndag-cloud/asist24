@@ -231,7 +231,7 @@ export function apply(ctx, config = {}) {
         }
         const lines = [`Найдено ${value.count} в интернете по запросу «${value.query}»:`];
         for (const r of value.results.slice(0, 10)) {
-          lines.push(`- ${r.title}\n  ${r.snippet}\n  ${r.url}`);
+          lines.push(`- [${r.store || '—'}] ${r.title}\n  ${r.snippet}\n  ${r.url}`);
         }
         return [{ type: 'text', text: lines.join('\n') }];
       },
