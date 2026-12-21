@@ -240,6 +240,13 @@ def test_parse_yandex_market():
     assert r and r[0]["snippet"].startswith("цена 440") and "5741407352" in r[0]["url"], r
 
 
+def test_web_price_value():
+    assert app._web_price_value("цена 440 ₽ · Яндекс Маркет") == 440
+    assert app._web_price_value("цена от 669 рублей") == 669
+    assert app._web_price_value("от 1 216 ₽") == 1216
+    assert app._web_price_value("нет цены") is None
+
+
 def _new_dialog(chat_id, question="Q?", messenger="whatsapp"):
     conn = app.db()
     cur = conn.execute(
@@ -453,6 +460,7 @@ TESTS = [
     ("web_search: парсер DDG Lite (цена в сниппете, uddg→url)", test_web_search_parser),
     ("web_search: белый список 5 магазинов", test_web_whitelist),
     ("web_search: парсер Яндекс Маркета", test_parse_yandex_market),
+    ("web_search: извлечение цены из сниппета", test_web_price_value),
     ("РЕМОНТ e2e (мок): REP → трекинг → стадия → чат → закрытие", test_repair_e2e_mock),
 ]
 

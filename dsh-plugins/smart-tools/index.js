@@ -230,6 +230,10 @@ export function apply(ctx, config = {}) {
         if (!value || !value.results || !value.results.length) {
           return [{ type: 'text', text: `В интернете по запросу «${_args.query}» ничего не найдено.${value && value.error ? ` (${value.error})` : ''}` }];
         }
+        const b = value.best;
+        if (b) {
+          return [{ type: 'text', text: `Лучшая цена: ${b.price != null ? b.price + ' ₽' : '—'} — ${b.title} [${b.store || '—'}]\n  ${b.url}\nЦена ориентировочная, может отличаться.` }];
+        }
         const lines = [`Найдено ${value.count} в интернете по запросу «${value.query}»:`];
         for (const r of value.results.slice(0, 10)) {
           lines.push(`- [${r.store || '—'}] ${r.title}\n  ${r.snippet}\n  ${r.url}`);

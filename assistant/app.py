@@ -4156,6 +4156,15 @@ def _yandex_market_search(query: str, limit: int = 5) -> list:
     return _parse_yandex_market(page, limit)
 
 
+def _web_price_value(text: str):
+    """Число цены из текста: «цена 440 ₽», «от 669 рублей» → 440 / 669."""
+    m = re.search(r"(\d[\d\s\u00a0]{1,10})\s*(?:₽|руб)", text or "", flags=re.IGNORECASE)
+    if not m:
+        return None
+    digits = re.sub(r"\D", "", m.group(1))
+    return int(digits) if digits else None
+
+
 def tool_web_search(payload: dict) -> dict:
     """Поиск цен ТОЛЬКО по 5 магазинам: DNS, Яндекс Маркет, Авито, Ozon, Wildberries.
 
@@ -4204,8 +4213,16 @@ def tool_web_search(payload: dict) -> dict:
             print(f"[web] ошибки: {errors}")
     for r in results:
         r.setdefault("store", _web_store(r.get("url", "")))
-    print(f"[web] search '{query}' -> {len(results)} (только 5 магазинов)")
-    return {"query": query, "count": len(results), "results": results,
+        if not isinstance(r.get("price"), (int, float)):
+            value = _web_price_value(r.get("snippet") or "")
+            if value is not None:
+                r["price"] = value
+    priced = sorted([r for r in results if isinstance(r.get("price"), (int, float))],
+                    key=lambda x: x["price"])
+    best = priced[0] if priced else (results[0] if results else None)
+    print(f"[web] search '{query}' -> {len(results)} (5 магазинов), best: "
+          f"{(best or {}).get('price')} {(best or {}).get('store')}")
+    return {"query": query, "count": len(results), "results": results, "best": best,
             "restricted_to": [name for name, _ in WEB_PRICE_DOMAINS]}
 
 
