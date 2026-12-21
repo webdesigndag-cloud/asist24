@@ -215,6 +215,33 @@ export function apply(ctx, config = {}) {
   })));
 
   ctx.effect(() => ctx.tools.register(defineTool({
+    name: 'web_search',
+    description:
+      'Поиск в интернете (DuckDuckGo) — для вопросов о цене/стоимости предмета из переписки. ' +
+      'Возвращает заголовки, ссылки и сниппеты с ценами. Указывай источник и оговорку, что цена ориентировочная.',
+    parameters: {
+      query: { type: 'string', description: 'Поисковый запрос, например «картридж CE285A цена»' },
+      limit: { type: 'integer', description: 'Сколько результатов вернуть (по умолчанию 5, максимум 10)' },
+    },
+    output: {
+      schema: { type: 'json' },
+      render: (_args, value) => {
+        if (!value || !value.results || !value.results.length) {
+          return [{ type: 'text', text: `В интернете по запросу «${_args.query}» ничего не найдено.${value && value.error ? ` (${value.error})` : ''}` }];
+        }
+        const lines = [`Найдено ${value.count} в интернете по запросу «${value.query}»:`];
+        for (const r of value.results.slice(0, 10)) {
+          lines.push(`- ${r.title}\n  ${r.snippet}\n  ${r.url}`);
+        }
+        return [{ type: 'text', text: lines.join('\n') }];
+      },
+    },
+    async execute(args, exec) {
+      return await call('web-search', { query: args.query, limit: args.limit }, exec && exec.signal);
+    },
+  })));
+
+  ctx.effect(() => ctx.tools.register(defineTool({
     name: 'reply_coordination',
     description:
       'Отправить комментарий-ответ в координационный канал Asist24 ↔ proga (PR #3 репозитория Dispetcher ' +

@@ -214,6 +214,16 @@ def test_search_by_organization():
     assert any(r["type"] == "department" and r.get("organizationName") == "Дана" for r in res)
 
 
+def test_web_search_parser():
+    html = (
+        '<a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.ru%2Fcart&rut=1" '
+        "class='result-link'>Картридж CE285A</a>"
+        "<td class='result-snippet'><b>CE285A</b> цена от 669 рублей</td>"
+    )
+    r = app._parse_ddg_lite(html, 5)
+    assert r and r[0]["url"] == "https://example.ru/cart" and "669" in r[0]["snippet"], r
+
+
 def _new_dialog(chat_id, question="Q?", messenger="whatsapp"):
     conn = app.db()
     cur = conn.execute(
@@ -424,6 +434,7 @@ TESTS = [
     ("R-5: re-login обновляет токен/кэш", test_relogin_updates_token_and_cache),
     ("RAG: префиксы + LIKE-fallback поиска истории", test_history_search_prefix_and_fallback),
     ("search: организации Глаз Алмаз / Детский Абилити Центр / Дана", test_search_by_organization),
+    ("web_search: парсер DDG Lite (цена в сниппете, uddg→url)", test_web_search_parser),
     ("РЕМОНТ e2e (мок): REP → трекинг → стадия → чат → закрытие", test_repair_e2e_mock),
 ]
 

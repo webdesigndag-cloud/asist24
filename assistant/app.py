@@ -2924,6 +2924,15 @@ class Handler(BaseHTTPRequestHandler):
                     traceback.print_exc()
                     return self._json({"ok": False, "error": f"история: {exc}"}, 502)
 
+            if path == "/api/internal/tools/web-search":
+                try:
+                    return self._json({"ok": True, **tool_web_search(self._body())})
+                except ValueError as exc:
+                    return self._json({"ok": False, "error": str(exc)}, 400)
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    return self._json({"ok": False, "error": f"веб-поиск: {exc}"}, 502)
+
             if path == "/api/internal/tools/retry-escalations":
                 try:
                     return self._json({"ok": True, "result": retry_escalations()})
@@ -4006,6 +4015,62 @@ def tool_search_itsm_history(payload: dict) -> dict:
     return {"query": query, "count": len(results), "results": results}
 
 
+
+
+
+# ======== Веб-поиск (DuckDuckGo Lite) для вопросов о ценах ========
+
+def _parse_ddg_lite(page: str, limit: int = 5) -> list:
+    """Разбирает HTML lite.duckduckgo.com в список {title, url, snippet}."""
+    import html as _html
+    from urllib.parse import parse_qs, urlparse
+    anchors = re.findall(r"<a\b[^>]*class='result-link'[^>]*>.*?</a>", page, flags=re.S)
+    snips = re.findall(r"<td class='result-snippet'>(.*?)</td>", page, flags=re.S)
+    out = []
+    for i, a in enumerate(anchors[:limit]):
+        hm = re.search(r'href="([^"]+)"', a)
+        if not hm:
+            continue
+        href = _html.unescape(hm.group(1))
+        if href.startswith("//"):
+            href = "https:" + href
+        if "uddg=" in href:
+            try:
+                values = parse_qs(urlparse(href).query).get("uddg") or []
+                if values:
+                    href = values[0]
+            except Exception:  # noqa: BLE001
+                pass
+        title = _html.unescape(re.sub(r"<[^>]+>", " ", a))
+        title = re.sub(r"\s+", " ", title).strip()
+        snippet = ""
+        if i < len(snips):
+            snippet = _html.unescape(re.sub(r"<[^>]+>", " ", snips[i]))
+            snippet = re.sub(r"\s+", " ", snippet).strip()
+        out.append({"title": title[:240], "url": href[:500], "snippet": snippet[:500]})
+    return out
+
+
+def tool_web_search(payload: dict) -> dict:
+    """Поиск в интернете (DuckDuckGo Lite) — для цен на предметы из переписки."""
+    query = str(payload.get("query") or "").strip()
+    if not query:
+        raise ValueError("query обязателен")
+    limit = max(1, min(int(payload.get("limit") or 5), 10))
+    url = "https://lite.duckduckgo.com/lite/?q=" + quote(query)
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                      "(KHTML, like Gecko) Chrome/120 Safari/537.36",
+        "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8"})
+    try:
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            page = resp.read().decode("utf-8", "replace")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[web] поиск не удался: {exc}")
+        return {"query": query, "count": 0, "results": [], "error": str(exc)[:200]}
+    results = _parse_ddg_lite(page, limit)
+    print(f"[web] search '{query}' -> {len(results)}")
+    return {"query": query, "count": len(results), "results": results}
 
 
 def main():
