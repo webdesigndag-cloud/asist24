@@ -48,9 +48,9 @@ export function apply(ctx, config = {}) {
         const lines = [`Найдено ${value.count} по запросу «${value.query}»:`];
         for (const r of value.results.slice(0, 20)) {
           if (r.type === 'department') {
-            lines.push(`- [отдел id ${r.id}] ${r.name}; адрес: ${r.floor || '—'}; принтеров в реестре: ${r.printers}`);
+            lines.push(`- [отдел id ${r.id}] ${r.name}${r.organizationName ? ' · ' + r.organizationName : ''}; адрес: ${r.floor || '—'}; принтеров в реестре: ${r.printers}`);
           } else if (r.type === 'room') {
-            lines.push(`- [кабинет] «${r.name}» — отдел «${r.departmentName}» (departmentId ${r.departmentId}); ${r.floor || ''}`);
+            lines.push(`- [кабинет] «${r.name}» — отдел «${r.departmentName}»${r.organizationName ? ' · ' + r.organizationName : ''} (departmentId ${r.departmentId}); ${r.floor || ''}`);
           } else if (r.type === 'printer') {
             lines.push(`- [принтер id ${r.id}] ${r.name}; отдел: ${r.departmentName}; кабинет: ${r.room}; расходники: ${(r.supplies || []).join(', ') || '—'}`);
           } else if (r.type === 'equipment') {

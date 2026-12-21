@@ -3156,29 +3156,36 @@ def tool_search_registry(payload: dict) -> dict:
         out.append(data)
 
     for d in refs.get("departments", []):
-        hay = " ".join(str(x or "") for x in (d.get("name"), d.get("floor"), d.get("code")))
+        hay = " ".join(str(x or "") for x in (d.get("name"), d.get("floor"), d.get("code"),
+                                               d.get("organizationName")))
         did = int(d.get("id") or 0)
         add("department", d.get("id"), d.get("name"), hay, {
             "floor": d.get("floor"), "mainRoom": d.get("mainRoom"),
+            "organizationName": d.get("organizationName"),
             "printers": sum(1 for p in refs.get("printers", []) if int(p.get("departmentId") or 0) == did),
         })
 
     for r in rooms:
         dept = depts.get(int(r.get("departmentId") or 0))
         name = str(r.get("roomNumber") or "")
-        hay = " ".join(str(x or "") for x in (name, r.get("floor"), dept.get("name") if dept else ""))
+        hay = " ".join(str(x or "") for x in (name, r.get("floor"), dept.get("name") if dept else "",
+                                               dept.get("organizationName") if dept else ""))
         add("room", r.get("id"), name, hay, {
             "departmentId": r.get("departmentId"),
             "departmentName": dept.get("name") if dept else None,
+            "organizationName": dept.get("organizationName") if dept else None,
             "floor": r.get("floor"),
         })
 
     for p in refs.get("printers", []):
         sup = p.get("supplies") or []
+        dep_p = depts.get(int(p.get("departmentId") or 0)) or {}
         hay = " ".join(str(x or "") for x in (p.get("modelName"), p.get("room"), p.get("departmentName"),
-                                              p.get("inventoryNumber"), p.get("serialNumber")))
+                                              p.get("inventoryNumber"), p.get("serialNumber"),
+                                              dep_p.get("organizationName")))
         add("printer", p.get("id"), p.get("modelName"), hay, {
             "departmentId": p.get("departmentId"), "departmentName": p.get("departmentName"),
+            "organizationName": dep_p.get("organizationName"),
             "room": p.get("room"),
             "supplies": [s.get("modelName") for s in sup],
         })
@@ -3190,10 +3197,12 @@ def tool_search_registry(payload: dict) -> dict:
     for e in all_equipment:
         dep = depts.get(int(e.get("departmentId") or 0))
         hay = " ".join(str(x or "") for x in (e.get("model"), e.get("room"), e.get("inventoryNumber"),
-                                               e.get("categoryName"), dep.get("name") if dep else ""))
+                                               e.get("categoryName"), dep.get("name") if dep else "",
+                                               dep.get("organizationName") if dep else ""))
         add("equipment", e.get("id"), e.get("model"), hay, {
             "room": e.get("room"), "departmentId": e.get("departmentId"),
             "departmentName": dep.get("name") if dep else None,
+            "organizationName": dep.get("organizationName") if dep else None,
             "inventoryNumber": e.get("inventoryNumber"), "categoryName": e.get("categoryName"),
             "hasOpenRepair": e.get("hasOpenRepair"),
         })
@@ -3253,6 +3262,7 @@ def tool_get_chat_context(payload: dict) -> dict:
     if not messenger:
         messenger = "whatsapp" if ("@lid" in chat_id or chat_id.endswith("@s.whatsapp.net")) else "telegram"
     limit = int(payload.get("limit") or 20)
+    days = payload.get("days")
 
     dialogs = [dict(r) for r in conn.execute(
         """SELECT id, status, question, answer, created_at, answered_at FROM dialogs
@@ -3263,10 +3273,19 @@ def tool_get_chat_context(payload: dict) -> dict:
         d["answer"] = (d.get("answer") or "")[:600]
 
     subject = _chat_subject(messenger, chat_id)
-    messages = [dict(r) for r in conn.execute(
-        """SELECT id, ts, sender_name, substr(body,1,600) AS body FROM messages
-           WHERE source=? AND subject=? ORDER BY id DESC LIMIT ?""",
-        (messenger, subject, limit))]
+    sql_msg = """SELECT id, ts, sender_name, substr(body,1,600) AS body FROM messages
+           WHERE source=? AND subject=?"""
+    args_msg = [messenger, subject]
+    if days:
+        try:
+            cutoff = (datetime.utcnow() - timedelta(days=float(days))).strftime("%Y-%m-%dT%H:%M:%S")
+            sql_msg += " AND ts >= ?"
+            args_msg.append(cutoff)
+        except (TypeError, ValueError):
+            pass
+    sql_msg += " ORDER BY id DESC LIMIT ?"
+    args_msg.append(limit)
+    messages = [dict(r) for r in conn.execute(sql_msg, args_msg)]
     if not messages and messenger == "telegram" and payload.get("name"):
         messages = [dict(r) for r in conn.execute(
             """SELECT id, ts, sender_name, substr(body,1,600) AS body FROM messages
@@ -3724,7 +3743,7 @@ def tool_context_digest(payload: dict | None = None) -> dict:
     ]
     for messenger, chat_id in chats:
         try:
-            ctx = tool_get_chat_context({"chat_id": chat_id, "messenger": messenger, "limit": 10})
+            ctx = tool_get_chat_context({"chat_id": chat_id, "messenger": messenger, "limit": 25, "days": 2})
         except Exception:  # noqa: BLE001
             continue
         head = f"— {messenger} {chat_id}"
@@ -3736,8 +3755,13 @@ def tool_context_digest(payload: dict | None = None) -> dict:
             q = (d.get("question") or "").replace("\n", " ")[:180]
             a = (d.get("answer") or "").replace("\n", " ")[:120] or "—"
             parts.append(f"   диалог #{d['id']} [{d['status']}]: В: {q} | О: {a}")
-        for m in (ctx.get("messages") or [])[:3]:
-            parts.append("   сообщ: " + str(m.get("ts") or "")[:16] + " " + (m.get("body") or "").replace("\n", " ")[:160])
+        msgs = list(reversed((ctx.get("messages") or [])[:25]))
+        if msgs:
+            parts.append("   переписка за 2 дня (старые→новые):")
+            for m in msgs:
+                who = str(m.get("sender_name") or "").replace("\n", " ")[:30]
+                parts.append("    " + str(m.get("ts") or "")[:16].replace("T", " ") + " " + who + ": "
+                             + (m.get("body") or "").replace("\n", " ")[:220])
         for t in (ctx.get("tasks") or [])[:5]:
             parts.append(f"   задача #{t['id']}{' (готова)' if t.get('done') else ''}: {(t.get('text') or '')[:120]}")
         for t in (ctx.get("tickets") or [])[:5]:
@@ -3746,8 +3770,8 @@ def tool_context_digest(payload: dict | None = None) -> dict:
             parts.append(f"   эскалация #{e['id']} [{e.get('status')}]: {(e.get('reason') or '')[:100]}")
         parts.append("")
     text = "\n".join(parts).strip()
-    if len(text) > 4500:
-        text = text[:4500] + "\n…(сокращено)"
+    if len(text) > 14000:
+        text = text[:14000] + "\n…(сокращено)"
     return {"text": text, "chats": len(chats)}
 
 

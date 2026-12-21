@@ -204,6 +204,16 @@ def test_search_printer_models():
     assert any(r["type"] == "printer" for r in res), res[:5]
 
 
+def test_search_by_organization():
+    for org in ("Глаз Алмаз", "Детский Абилити Центр"):
+        res = search(org)["results"]
+        depts = [r for r in res if r["type"] == "department"]
+        assert depts, (org, res[:5])
+        assert any(r.get("organizationName") == org for r in depts), (org, depts[:2])
+    res = search("Дана")["results"]
+    assert any(r["type"] == "department" and r.get("organizationName") == "Дана" for r in res)
+
+
 def _new_dialog(chat_id, question="Q?", messenger="whatsapp"):
     conn = app.db()
     cur = conn.execute(
@@ -413,6 +423,7 @@ TESTS = [
     ("R-3 unit: обход страниц", test_equipment_list_page_loop_unit),
     ("R-5: re-login обновляет токен/кэш", test_relogin_updates_token_and_cache),
     ("RAG: префиксы + LIKE-fallback поиска истории", test_history_search_prefix_and_fallback),
+    ("search: организации Глаз Алмаз / Детский Абилити Центр / Дана", test_search_by_organization),
     ("РЕМОНТ e2e (мок): REP → трекинг → стадия → чат → закрытие", test_repair_e2e_mock),
 ]
 
