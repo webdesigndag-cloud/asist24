@@ -80,6 +80,7 @@ export function apply(ctx, config = {}) {
       messenger: { type: 'string', enum: ['whatsapp', 'telegram'], description: 'Мессенджер (обычно определяется сам)' },
       name: { type: 'string', description: 'Имя собеседника (для telegram, где chat_id не хранится в subject)' },
       limit: { type: 'integer', description: 'Сколько последних сообщений/диалогов вернуть' },
+      days: { type: 'integer', description: 'Глубина контекста: сколько последних дней переписки смотреть (например 2)' },
     },
     output: {
       schema: { type: 'json' },
