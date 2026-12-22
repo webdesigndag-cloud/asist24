@@ -1732,6 +1732,28 @@ def _match_dialogs(conn, messenger: str, chat_id, text: str, msg_id: int | None)
     return 1
 
 
+def _mark_chat_pending_analyzed(conn, messenger: str, chat_id, original_msg_id=None) -> int:
+    """Помечает неразобранные сообщения чата как обработанные (после уточняющего вопроса)."""
+    subjects = set()
+    if original_msg_id:
+        try:
+            row = conn.execute("SELECT subject FROM messages WHERE id=?", (int(original_msg_id),)).fetchone()
+            if row and row["subject"]:
+                subjects.add(row["subject"])
+        except Exception:  # noqa: BLE001
+            pass
+    if not subjects:
+        subjects.add(_chat_subject(messenger, str(chat_id)))
+    total = 0
+    for subj in subjects:
+        cur = conn.execute(
+            "UPDATE messages SET analyzed=1 WHERE analyzed=0 AND source=? AND subject=?",
+            (messenger, subj))
+        total += cur.rowcount
+    conn.commit()
+    return total
+
+
 def tool_send_clarification(payload: dict) -> dict:
     """Отправляет уточняющий вопрос и открывает диалог."""
     cfg = load_config()
@@ -1755,6 +1777,7 @@ def tool_send_clarification(payload: dict) -> dict:
         (messenger, str(chat_id))).fetchone()
     if duplicate:
         print(f"[tool] send_clarification: уже открыт вопрос #{duplicate['id']} для {chat_id}")
+        _mark_chat_pending_analyzed(conn, messenger, chat_id, original_msg_id)
         return {"dialog_id": duplicate["id"], "status": "pending", "duplicate": True,
                 "messenger": messenger}
 
@@ -1775,6 +1798,9 @@ def tool_send_clarification(payload: dict) -> dict:
         (original_msg_id, messenger, str(chat_id), question, now_iso()))
     conn.commit()
     dialog_id = cur.lastrowid
+    # Вопрос отправлен — сообщения чата, по которым он задан, считаем обработанными:
+    # иначе precheck будет видеть pending и запускать агента по кругу.
+    _mark_chat_pending_analyzed(conn, messenger, chat_id, original_msg_id)
     print(f"[tool] send_clarification #{dialog_id} {messenger} chat={chat_id}")
     return {"dialog_id": dialog_id, "status": "pending",
             "message_id": result.get("id"), "messenger": messenger}
