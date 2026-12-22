@@ -575,8 +575,13 @@ def save_attachments(msg_id: int, attachments: list) -> int:
 def analyze_pending(limit: int = 40) -> int:
     conn = db()
     cfg = load_config()
+    # Чаты (WhatsApp/Telegram) обрабатывает DSH-агент: он задаёт уточнения и создаёт заявки.
+    # Авто-анализ оставляем для почты; иначе он «съедает» сообщения из чатов и создаёт
+    # шаблонные задачи без ответа в чат (инцидент 22.12.2026, Абдулкадыр).
     rows = conn.execute(
-        "SELECT * FROM messages WHERE analyzed = 0 ORDER BY ts DESC LIMIT ?", (limit,)
+        """SELECT * FROM messages
+           WHERE analyzed = 0 AND source NOT IN ('whatsapp', 'telegram')
+           ORDER BY ts DESC LIMIT ?""", (limit,)
     ).fetchall()
     done = 0
     for row in rows:

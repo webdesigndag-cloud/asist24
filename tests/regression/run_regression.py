@@ -247,6 +247,17 @@ def test_web_price_value():
     assert app._web_price_value("нет цены") is None
 
 
+def test_analyze_pending_skips_chats():
+    conn = app.db()
+    conn.execute(
+        "INSERT INTO messages (source, ext_id, ts, sender, sender_name, subject, body, folder, attachments, analyzed, created_at) "
+        "VALUES ('whatsapp','reg-wa-test','2026-12-22T10:00:00Z','Test','Test','WhatsApp: reg-test@lid','тест','whatsapp','',0,'2026-12-22T10:00:00')")
+    conn.commit()
+    app.analyze_pending(limit=5)
+    row = conn.execute("SELECT analyzed FROM messages WHERE ext_id='reg-wa-test'").fetchone()
+    assert row["analyzed"] == 0, dict(row)
+
+
 def _new_dialog(chat_id, question="Q?", messenger="whatsapp"):
     conn = app.db()
     cur = conn.execute(
@@ -461,6 +472,7 @@ TESTS = [
     ("web_search: белый список 5 магазинов", test_web_whitelist),
     ("web_search: парсер Яндекс Маркета", test_parse_yandex_market),
     ("web_search: извлечение цены из сниппета", test_web_price_value),
+    ("чаты: analyze_pending не трогает WhatsApp/Telegram (их ведёт DSH-агент)", test_analyze_pending_skips_chats),
     ("РЕМОНТ e2e (мок): REP → трекинг → стадия → чат → закрытие", test_repair_e2e_mock),
 ]
 
