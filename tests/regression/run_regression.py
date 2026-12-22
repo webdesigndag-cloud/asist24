@@ -275,6 +275,25 @@ def test_clarification_marks_messages_analyzed():
         app._send_to_bridge = orig
 
 
+def test_chat_topic_filter():
+    assert app._chat_topic_relevant("картридж закончился")
+    assert app._chat_topic_relevant("принтер не печатает")
+    assert app._chat_topic_relevant("компьютер не включается")
+    assert app._chat_topic_relevant("тонера нет")
+    assert app._chat_topic_relevant("заправить чернила")
+    assert not app._chat_topic_relevant("Свет дали")
+    assert not app._chat_topic_relevant("спасибо")
+    assert not app._chat_topic_relevant("да")
+    conn = app.db()
+    cur = conn.execute(
+        "INSERT INTO messages (source, ext_id, ts, sender, sender_name, subject, body, folder, attachments, analyzed, created_at) "
+        "VALUES ('whatsapp','reg-topic-test','2026-12-22T10:00:00Z','T','T','WhatsApp: reg-topic@lid','Свет дали','whatsapp','',0,'2026-12-22T10:00:00')")
+    mid = cur.lastrowid
+    conn.commit()
+    app._skip_irrelevant_chat_messages(conn)
+    assert conn.execute("SELECT analyzed FROM messages WHERE id=?", (mid,)).fetchone()["analyzed"] == 1
+
+
 def _new_dialog(chat_id, question="Q?", messenger="whatsapp"):
     conn = app.db()
     cur = conn.execute(
@@ -491,6 +510,7 @@ TESTS = [
     ("web_search: извлечение цены из сниппета", test_web_price_value),
     ("чаты: analyze_pending не трогает WhatsApp/Telegram (их ведёт DSH-агент)", test_analyze_pending_skips_chats),
     ("уточнение: сообщения чата помечаются analyzed=1 (нет цикла по pending)", test_clarification_marks_messages_analyzed),
+    ("фильтр тем: только картридж/тонер/краска/принтер/компьютер", test_chat_topic_filter),
     ("РЕМОНТ e2e (мок): REP → трекинг → стадия → чат → закрытие", test_repair_e2e_mock),
 ]
 

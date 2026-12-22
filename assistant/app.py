@@ -1048,6 +1048,30 @@ def whatsapp_status(cfg: dict | None = None) -> dict:
         return {"connected": False, "error": str(exc)}
 
 
+_CHAT_TOPIC_RE = re.compile(
+    r"картридж|тонер|краск|чернил|заправ|принтер|мфу|плоттер|"
+    r"компьютер|ноутбук|системн\w* блок|системник|моноблок|монитор|клавиатур|"
+    r"мыш[ьик]|(?<![а-яёa-z])пк(?![а-яёa-z])|пэвм|печата",
+    re.IGNORECASE)
+
+
+def _chat_topic_relevant(text: str) -> bool:
+    """Тема чата для агента: картридж, тонер, краска, принтер, компьютер (и их ремонт)."""
+    return bool(_CHAT_TOPIC_RE.search(text or ""))
+
+
+def _skip_irrelevant_chat_messages(conn) -> int:
+    """Нерелевантные чатовые сообщения помечает analyzed=1 — агент их не видит."""
+    rows = conn.execute(
+        "SELECT id, body FROM messages WHERE analyzed=0 AND source IN ('whatsapp','telegram')"
+    ).fetchall()
+    skip = [int(r["id"]) for r in rows if not _chat_topic_relevant(r["body"])]
+    if skip:
+        conn.executemany("UPDATE messages SET analyzed=1 WHERE id=?", [(i,) for i in skip])
+        conn.commit()
+    return len(skip)
+
+
 def whatsapp_fetch(cfg: dict) -> dict:
     """Забирает новые сообщения из моста и складывает в базу."""
     url = str(cfg.get("whatsapp_url") or "http://whatsapp:3001").rstrip("/")
@@ -1086,7 +1110,8 @@ def whatsapp_fetch(cfg: dict) -> dict:
         cfg["whatsapp_last_seq"] = max_seq
         save_config(cfg)
     analyzed = analyze_pending(limit=20) if added else 0
-    return {"added": added, "analyzed": analyzed, "seq": max_seq}
+    skipped = _skip_irrelevant_chat_messages(conn)
+    return {"added": added, "analyzed": analyzed, "seq": max_seq, "skipped": skipped}
 
 
 
@@ -1500,8 +1525,9 @@ def telegram_bridge_fetch(cfg: dict) -> dict:
         cfg["telegram_last_seq"] = max_seq
         save_config(cfg)
     analyzed = analyze_pending(limit=20) if added else 0
-    print(f"[tg] bridge new={added} analyzed={analyzed}")
-    return {"added": added, "analyzed": analyzed, "seq": max_seq}
+    skipped = _skip_irrelevant_chat_messages(conn)
+    print(f"[tg] bridge new={added} analyzed={analyzed} skipped={skipped}")
+    return {"added": added, "analyzed": analyzed, "seq": max_seq, "skipped": skipped}
 
 
 
@@ -1552,7 +1578,8 @@ def tool_fetch_telegram_messages(payload: dict) -> dict:
     if max_seq != int(cfg.get("telegram_last_seq") or 0):
         cfg["telegram_last_seq"] = max_seq
         save_config(cfg)
-    print(f"[tool] fetch_telegram_messages since={since} new={len(letters)}")
+    skipped = _skip_irrelevant_chat_messages(conn)
+    print(f"[tool] fetch_telegram_messages since={since} new={len(letters)} skipped={skipped}")
     return {
         "new": len(letters),
         "messages": letters,
@@ -1639,7 +1666,8 @@ def tool_fetch_whatsapp_messages(payload: dict) -> dict:
     if max_seq != int(cfg.get("whatsapp_last_seq") or 0):
         cfg["whatsapp_last_seq"] = max_seq
         save_config(cfg)
-    print(f"[tool] fetch_whatsapp_messages since={since} new={len(letters)}")
+    skipped = _skip_irrelevant_chat_messages(conn)
+    print(f"[tool] fetch_whatsapp_messages since={since} new={len(letters)} skipped={skipped}")
     return {
         "new": len(letters),
         "messages": letters,
