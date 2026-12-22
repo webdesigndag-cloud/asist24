@@ -281,6 +281,7 @@ def test_chat_topic_filter():
     assert app._chat_topic_relevant("компьютер не включается")
     assert app._chat_topic_relevant("тонера нет")
     assert app._chat_topic_relevant("заправить чернила")
+    assert app._chat_topic_relevant("бумага застряла")
     assert not app._chat_topic_relevant("Свет дали")
     assert not app._chat_topic_relevant("спасибо")
     assert not app._chat_topic_relevant("да")
