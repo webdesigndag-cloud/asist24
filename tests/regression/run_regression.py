@@ -295,6 +295,14 @@ def test_chat_topic_filter():
     assert conn.execute("SELECT analyzed FROM messages WHERE id=?", (mid,)).fetchone()["analyzed"] == 1
 
 
+def test_clean_outgoing_text():
+    assert app._clean_outgoing_text("Понял 🙂") == "Понял"
+    c = app._clean_outgoing_text("Отправил заявку. Чем могу помочь ещё?")
+    assert "помочь" not in c and "Отправил заявку" in c, c
+    assert "обращайтесь" not in app._clean_outgoing_text("Готово. Обращайтесь!")
+    assert "эмодзи" not in app._clean_outgoing_text("Готово 👍")
+
+
 def _new_dialog(chat_id, question="Q?", messenger="whatsapp"):
     conn = app.db()
     cur = conn.execute(
@@ -512,6 +520,7 @@ TESTS = [
     ("чаты: analyze_pending не трогает WhatsApp/Telegram (их ведёт DSH-агент)", test_analyze_pending_skips_chats),
     ("уточнение: сообщения чата помечаются analyzed=1 (нет цикла по pending)", test_clarification_marks_messages_analyzed),
     ("фильтр тем: только картридж/тонер/краска/принтер/компьютер", test_chat_topic_filter),
+    ("исходящие: без эмодзи и дежурных любезностей", test_clean_outgoing_text),
     ("РЕМОНТ e2e (мок): REP → трекинг → стадия → чат → закрытие", test_repair_e2e_mock),
 ]
 

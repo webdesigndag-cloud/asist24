@@ -1707,7 +1707,32 @@ def _bridge_url(cfg: dict, messenger: str) -> str:
     raise ValueError("messenger должен быть telegram или whatsapp")
 
 
+_OUTGOING_EMOJI_RE = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D\u2B50]")
+_OUTGOING_TAIL_RES = (
+    re.compile(r"(?is)\s*(?:[,.;:!?—–-]+\s*)?(?:если\s+(?:что|будут\s+вопросы)\s*[—–-]?\s*)?"
+               r"обращайтесь(?:\s+пожалуйста)?[.!?…]*\s*$"),
+    re.compile(r"(?is)\s*(?:[,.;:!?—–-]+\s*)?(?:всегда\s+|был\s+)?рад\s+(?:был\s+)?помочь[.!?…]*\s*$"),
+    re.compile(r"(?is)\s*(?:[,.;:!?—–-]+\s*)?чем\s+(?:я\s+)?могу\s+(?:вам\s+)?(?:ещё\s+|еще\s+)?"
+               r"помочь(?:\s+ещё|\s+еще)?[?!.…]*\s*$"),
+    re.compile(r"(?is)\s*(?:[,.;:!?—–-]+\s*)?(?:что(?:(?:\s*[-—]\s*)?(?:нибудь|то)\s+)?ещё)\s*[?!.…]*\s*$"),
+)
+
+
+def _clean_outgoing_text(text: str) -> str:
+    """Убирает эмодзи и дежурные/любезные хвосты из исходящих сообщений агента."""
+    t = _OUTGOING_EMOJI_RE.sub("", text or "")
+    prev = None
+    while prev != t:
+        prev = t
+        for rx in _OUTGOING_TAIL_RES:
+            t = rx.sub("", t)
+    t = re.sub(r"[ \t]+\n", "\n", t)
+    t = re.sub(r"\n{3,}", "\n\n", t).strip()
+    return t or (text or "").strip()
+
+
 def _send_to_bridge(cfg: dict, messenger: str, chat_id, text: str) -> dict:
+    text = _clean_outgoing_text(str(text or ""))
     url = _bridge_url(cfg, messenger)
     if messenger == "telegram":
         body = {"chat_id": int(chat_id), "text": text}
