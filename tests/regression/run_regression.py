@@ -520,6 +520,14 @@ def test_repair_e2e_mock():
             "request_type": 3,
         })
         assert REPAIR_REQUESTS[-1].get("equipmentCategory") == 2, REPAIR_REQUESTS[-1]  # monitor category 2
+        r4 = app.tool_create_dispatch_ticket({
+            "type": "repair", "department": "Офис", "location": "Бухгалтерия",
+            "model": "Ноутбук Lenovo", "description": "Не включается",
+            "chat_id": "reg-repair@lid", "messenger": "whatsapp", "ref": "reg-repair:5",
+        })
+        assert r4.get("ticket_id", "").startswith("REP-"), r4
+        assert REPAIR_REQUESTS[-1].get("requestType") == 0
+        assert REPAIR_REQUESTS[-1].get("equipmentCategory") == 7, REPAIR_REQUESTS[-1]
     finally:
         app._send_to_bridge = orig
 

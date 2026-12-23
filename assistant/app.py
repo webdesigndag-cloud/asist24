@@ -2045,7 +2045,7 @@ def tool_create_dispatch_ticket(payload: dict) -> dict:
                 equipment_category = _equipment_category_from_text(
                     " ".join(str(x or "") for x in (model, payload.get("title"), description)))
             if equipment_category is None:
-                equipment_category = 6 if request_type == 3 else 0
+                equipment_category = 6  # Прочее — не принтер по умолчанию (и ремонт, и установка)
             result = dispatcher.create_repair_request(
                 cfg, room=room or "—", description=description,
                 equipment_title=model or payload.get("title") or "",
