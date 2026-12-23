@@ -70,7 +70,8 @@ class ItsmHandler(BaseHTTPRequestHandler):
                    "equipmentTitle": body.get("equipmentTitle"), "stage": 0, "stageName": "Новая",
                    "isClosed": False, "faultDescription": body.get("faultDescription"),
                    "requestType": body.get("requestType"),
-                   "equipmentCategory": body.get("equipmentCategory")}
+                   "equipmentCategory": body.get("equipmentCategory"),
+                   "inventoryNumber": body.get("inventoryNumber"), "serialNumber": body.get("serialNumber")}
             REPAIR_REQUESTS.append(rec)
             return self._json(200, {"success": True, "data": rec,
                                     "message": "Заявка " + rec["requestNumber"] + " зарегистрирована"})
@@ -528,6 +529,15 @@ def test_repair_e2e_mock():
         assert r4.get("ticket_id", "").startswith("REP-"), r4
         assert REPAIR_REQUESTS[-1].get("requestType") == 0
         assert REPAIR_REQUESTS[-1].get("equipmentCategory") == 7, REPAIR_REQUESTS[-1]
+        r5 = app.tool_create_dispatch_ticket({
+            "type": "repair", "department": "Офис", "location": "Бухгалтерия",
+            "model": "Монитор BenQ", "description": "Установка монитора",
+            "chat_id": "reg-repair@lid", "messenger": "whatsapp", "ref": "reg-repair:6",
+            "request_type": 3, "inventory_number": "inv-REG-001", "serial_number": "SN-001",
+        })
+        assert r5.get("ticket_id", "").startswith("REP-"), r5
+        assert REPAIR_REQUESTS[-1].get("inventoryNumber") == "inv-REG-001", REPAIR_REQUESTS[-1]
+        assert REPAIR_REQUESTS[-1].get("serialNumber") == "SN-001", REPAIR_REQUESTS[-1]
     finally:
         app._send_to_bridge = orig
 

@@ -2050,7 +2050,9 @@ def tool_create_dispatch_ticket(payload: dict) -> dict:
                 cfg, room=room or "—", description=description,
                 equipment_title=model or payload.get("title") or "",
                 priority=priority, department=department,
-                request_type=request_type, category=equipment_category)
+                request_type=request_type, category=equipment_category,
+                inventory_number=str(payload.get("inventory_number") or payload.get("inventoryNumber") or "").strip() or None,
+                serial_number=str(payload.get("serial_number") or payload.get("serialNumber") or "").strip() or None)
     except dispatcher.DispatcherError as exc:
         cfg["dispatcher_last_error"] = str(exc)[:300]
         save_config(cfg)

@@ -421,7 +421,9 @@ def create_repair_request(cfg: dict, *, room: str, description: str,
                           equipment_title: str = "", priority: str = "normal",
                           equipment_id: int | None = None,
                           department: str | None = None,
-                          request_type: int = 0, category: int = 0) -> dict:
+                          request_type: int = 0, category: int = 0,
+                          inventory_number: str | None = None,
+                          serial_number: str | None = None) -> dict:
     dept_id = _require_department(cfg, department)
     room = checked_room(cfg, dept_id, room)
     # Для установки (requestType=3) не ищем и не передаём equipmentId: ITSM иначе
@@ -442,6 +444,8 @@ def create_repair_request(cfg: dict, *, room: str, description: str,
         "requestType": int(request_type),
         "priority": _priority(priority),
         "faultDescription": description[:1000],
+        "inventoryNumber": (inventory_number or "").strip()[:50] or None,
+        "serialNumber": (serial_number or "").strip()[:100] or None,
     }
     data = _api(cfg, "POST", "/api/repair-requests", payload)
     result = _created(data, "repair")
