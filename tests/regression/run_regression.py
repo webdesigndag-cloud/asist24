@@ -511,6 +511,7 @@ def test_repair_e2e_mock():
         })
         assert r2.get("ticket_id", "").startswith("REP-"), r2
         assert REPAIR_REQUESTS[-1].get("requestType") == 3, REPAIR_REQUESTS[-1]
+        assert REPAIR_REQUESTS[-1].get("equipmentId") is None, REPAIR_REQUESTS[-1]
     finally:
         app._send_to_bridge = orig
 

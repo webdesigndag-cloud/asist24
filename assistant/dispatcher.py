@@ -424,7 +424,9 @@ def create_repair_request(cfg: dict, *, room: str, description: str,
                           request_type: int = 0, category: int = 0) -> dict:
     dept_id = _require_department(cfg, department)
     room = checked_room(cfg, dept_id, room)
-    if not equipment_id and equipment_title:
+    # Для установки (requestType=3) не ищем и не передаём equipmentId: ITSM иначе
+    # переведёт найденную единицу в «На диагностике» (R-8, 23.12.2026).
+    if not equipment_id and equipment_title and int(request_type) != 3:
         try:
             matched = match_equipment(cfg, dept_id, equipment_title, room)
             if matched:
