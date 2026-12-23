@@ -1994,10 +1994,20 @@ def tool_create_dispatch_ticket(payload: dict) -> dict:
                 cfg, room=room or "—", model=model, description=description,
                 priority=priority, department=department, printer=printer)
         else:
+            _rt = payload.get("request_type")
+            if isinstance(_rt, str):
+                _rt = {"установка": 3, "installation": 3, "ремонт": 0, "repair": 0,
+                       "замена": 1, "replacement": 1, "обслуживание": 2,
+                       "maintenance": 2}.get(_rt.strip().lower(), _rt)
+            try:
+                request_type = int(_rt or 0)
+            except (TypeError, ValueError):
+                request_type = 0
             result = dispatcher.create_repair_request(
                 cfg, room=room or "—", description=description,
                 equipment_title=model or payload.get("title") or "",
-                priority=priority, department=department)
+                priority=priority, department=department,
+                request_type=request_type)
     except dispatcher.DispatcherError as exc:
         cfg["dispatcher_last_error"] = str(exc)[:300]
         save_config(cfg)

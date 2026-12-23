@@ -68,7 +68,8 @@ class ItsmHandler(BaseHTTPRequestHandler):
                    "createdAt": "2026-12-20T09:00:00", "departmentId": body.get("departmentId"),
                    "departmentName": "Офис", "room": body.get("room"), "equipmentId": body.get("equipmentId"),
                    "equipmentTitle": body.get("equipmentTitle"), "stage": 0, "stageName": "Новая",
-                   "isClosed": False, "faultDescription": body.get("faultDescription")}
+                   "isClosed": False, "faultDescription": body.get("faultDescription"),
+                   "requestType": body.get("requestType")}
             REPAIR_REQUESTS.append(rec)
             return self._json(200, {"success": True, "data": rec,
                                     "message": "Заявка " + rec["requestNumber"] + " зарегистрирована"})
@@ -502,6 +503,14 @@ def test_repair_e2e_mock():
         c3 = app.check_ticket_statuses()
         assert c3["changed"] >= 1, c3
         assert conn.execute("SELECT closed FROM ticket_tracking WHERE number=?", (num,)).fetchone()["closed"] == 1
+        r2 = app.tool_create_dispatch_ticket({
+            "type": "repair", "department": "Офис", "location": "Бухгалтерия",
+            "model": "HP LaserJet P1102", "description": "Установка: монитор BenQ",
+            "chat_id": "reg-repair@lid", "messenger": "whatsapp", "ref": "reg-repair:3",
+            "request_type": 3,
+        })
+        assert r2.get("ticket_id", "").startswith("REP-"), r2
+        assert REPAIR_REQUESTS[-1].get("requestType") == 3, REPAIR_REQUESTS[-1]
     finally:
         app._send_to_bridge = orig
 

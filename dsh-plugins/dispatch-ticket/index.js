@@ -39,6 +39,10 @@ export function apply(ctx, config = {}) {
         type: 'string',
         description: 'Переписка по заявке (последние сообщения диалога) — уйдёт в описание',
       },
+      request_type: {
+        type: 'integer',
+        description: 'Для type=repair: 0 ремонт (по умолчанию), 1 замена, 2 плановое обслуживание, 3 установка оборудования',
+      },
       location: { type: 'string', description: 'Кабинет/офис' },
       department: { type: 'string', description: 'Название отдела из реестра диспетчера' },
       priority: {
