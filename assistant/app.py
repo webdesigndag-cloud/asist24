@@ -1945,6 +1945,40 @@ def _decode_short_link(code: str) -> int | None:
     return att_id
 
 
+_EQUIPMENT_CATEGORY_HINTS = (
+    ("монитор", 2), ("ноутбук", 7), ("нетбук", 7), ("моноблок", 10),
+    ("системный блок", 1), ("системник", 1), ("принтер", 0), ("мфу", 0),
+    ("сканер", 0), ("плоттер", 0), ("ибп", 13), ("кассов", 11),
+    ("эквайринг", 12), ("телефон", 9), ("сетев", 3), ("комплектующ", 5),
+    ("зип", 5), ("хоз", 8),
+)
+
+
+def _equipment_category_from_value(value):
+    """equipment_category из payload: число 0..13 или название категории."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        n = int(value)
+        return n if 0 <= n <= 13 else None
+    sval = str(value).strip().lower()
+    if sval.lstrip("-").isdigit():
+        n = int(sval)
+        return n if 0 <= n <= 13 else None
+    for word, cat in _EQUIPMENT_CATEGORY_HINTS:
+        if word in sval:
+            return cat
+    return None
+
+
+def _equipment_category_from_text(text):
+    t = str(text or "").lower()
+    for word, cat in _EQUIPMENT_CATEGORY_HINTS:
+        if word in t:
+            return cat
+    return None
+
+
 def tool_create_dispatch_ticket(payload: dict) -> dict:
     """Создаёт заявку в диспетчере: картридж — строго из реестра, ремонт — из техники."""
     cfg = load_config()
@@ -2003,11 +2037,20 @@ def tool_create_dispatch_ticket(payload: dict) -> dict:
                 request_type = int(_rt or 0)
             except (TypeError, ValueError):
                 request_type = 0
+            _cat_raw = payload.get("equipment_category")
+            if _cat_raw is None:
+                _cat_raw = payload.get("category")
+            equipment_category = _equipment_category_from_value(_cat_raw)
+            if equipment_category is None:
+                equipment_category = _equipment_category_from_text(
+                    " ".join(str(x or "") for x in (model, payload.get("title"), description)))
+            if equipment_category is None:
+                equipment_category = 6 if request_type == 3 else 0
             result = dispatcher.create_repair_request(
                 cfg, room=room or "—", description=description,
                 equipment_title=model or payload.get("title") or "",
                 priority=priority, department=department,
-                request_type=request_type)
+                request_type=request_type, category=equipment_category)
     except dispatcher.DispatcherError as exc:
         cfg["dispatcher_last_error"] = str(exc)[:300]
         save_config(cfg)

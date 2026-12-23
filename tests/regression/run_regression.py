@@ -69,7 +69,8 @@ class ItsmHandler(BaseHTTPRequestHandler):
                    "departmentName": "Офис", "room": body.get("room"), "equipmentId": body.get("equipmentId"),
                    "equipmentTitle": body.get("equipmentTitle"), "stage": 0, "stageName": "Новая",
                    "isClosed": False, "faultDescription": body.get("faultDescription"),
-                   "requestType": body.get("requestType")}
+                   "requestType": body.get("requestType"),
+                   "equipmentCategory": body.get("equipmentCategory")}
             REPAIR_REQUESTS.append(rec)
             return self._json(200, {"success": True, "data": rec,
                                     "message": "Заявка " + rec["requestNumber"] + " зарегистрирована"})
@@ -512,6 +513,13 @@ def test_repair_e2e_mock():
         assert r2.get("ticket_id", "").startswith("REP-"), r2
         assert REPAIR_REQUESTS[-1].get("requestType") == 3, REPAIR_REQUESTS[-1]
         assert REPAIR_REQUESTS[-1].get("equipmentId") is None, REPAIR_REQUESTS[-1]
+        r3 = app.tool_create_dispatch_ticket({
+            "type": "repair", "department": "Офис", "location": "Бухгалтерия",
+            "model": "Монитор BenQ", "description": "Установка монитора",
+            "chat_id": "reg-repair@lid", "messenger": "whatsapp", "ref": "reg-repair:4",
+            "request_type": 3,
+        })
+        assert REPAIR_REQUESTS[-1].get("equipmentCategory") == 2, REPAIR_REQUESTS[-1]  # monitor category 2
     finally:
         app._send_to_bridge = orig
 
