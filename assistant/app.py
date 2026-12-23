@@ -2350,12 +2350,12 @@ def tool_dismiss_message(payload: dict) -> dict:
     marks = ",".join("?" for _ in clean)
     # связанные задачи отвязываем (их не должно быть, но данные не теряем)
     conn.execute(f"UPDATE tasks SET msg_id = NULL WHERE msg_id IN ({marks})", clean)
-    conn.execute(f"DELETE FROM analyses WHERE msg_id IN ({marks})", clean)
-    conn.execute(f"DELETE FROM attachments WHERE msg_id IN ({marks})", clean)
-    cur = conn.execute(f"DELETE FROM messages WHERE id IN ({marks})", clean)
+    # Мягкое скрытие: сообщение не показывается в сводке, но остаётся в истории —
+    # иначе теряется контекст переписки (инцидент 23.12: «нашли монитор» удалили, и агент потерял суть).
+    cur = conn.execute(f"UPDATE messages SET hidden=1, analyzed=1 WHERE id IN ({marks})", clean)
     conn.commit()
-    print(f"[tool] dismiss_message ids={clean} deleted={cur.rowcount}")
-    return {"deleted": cur.rowcount, "ids": clean}
+    print(f"[tool] dismiss_message ids={clean} hidden={cur.rowcount}")
+    return {"hidden": cur.rowcount, "deleted": 0, "ids": clean}
 
 
 def add_message(payload: dict) -> dict:

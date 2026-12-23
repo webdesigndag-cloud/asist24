@@ -305,6 +305,18 @@ def test_clean_outgoing_text():
     assert "эмодзи" not in app._clean_outgoing_text("Готово 👍")
 
 
+def test_dismiss_is_soft():
+    conn = app.db()
+    cur = conn.execute(
+        "INSERT INTO messages (source, ext_id, ts, sender, sender_name, subject, body, folder, attachments, analyzed, created_at) "
+        "VALUES ('whatsapp','reg-dismiss-test','2026-12-23T10:31:09Z','.','.','WhatsApp: reg-dismiss@lid','нашли монитор','whatsapp','',0,'2026-12-23T10:31:09')")
+    mid = cur.lastrowid
+    conn.commit()
+    app.tool_dismiss_message({"msg_id": mid})
+    row = conn.execute("SELECT hidden, analyzed FROM messages WHERE id=?", (mid,)).fetchone()
+    assert row is not None and row["hidden"] == 1 and row["analyzed"] == 1, dict(row) if row else None
+
+
 def _new_dialog(chat_id, question="Q?", messenger="whatsapp"):
     conn = app.db()
     cur = conn.execute(
@@ -523,6 +535,7 @@ TESTS = [
     ("уточнение: сообщения чата помечаются analyzed=1 (нет цикла по pending)", test_clarification_marks_messages_analyzed),
     ("фильтр тем: только картридж/тонер/краска/принтер/компьютер", test_chat_topic_filter),
     ("исходящие: без эмодзи и дежурных любезностей", test_clean_outgoing_text),
+    ("dismiss: мягкое скрытие (hidden=1), текст остаётся для контекста", test_dismiss_is_soft),
     ("РЕМОНТ e2e (мок): REP → трекинг → стадия → чат → закрытие", test_repair_e2e_mock),
 ]
 
