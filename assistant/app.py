@@ -1051,7 +1051,7 @@ def whatsapp_status(cfg: dict | None = None) -> dict:
 _CHAT_TOPIC_RE = re.compile(
     r"картридж|тонер|краск|чернил|заправ|принтер|мфу|плоттер|"
     r"компьютер|ноутбук|системн\w* блок|системник|моноблок|монитор|клавиатур|"
-    r"мыш[ьик]|(?<![а-яёa-z])пк(?![а-яёa-z])|пэвм|печата|бумаг|замятие|застрял",
+    r"мыш[ьик]|(?<![а-яёa-z])пк(?![а-яёa-z])|пэвм|(?<![а-яёa-z])печат|бумаг|замятие|застрял",
     re.IGNORECASE)
 
 
@@ -3819,13 +3819,27 @@ def tool_context_digest(payload: dict | None = None) -> dict:
     """Автошапка активных обращений для промта (без вызова LLM)."""
     payload = payload or {}
     conn = db()
-    rows = conn.execute("SELECT messenger, chat_id FROM dialogs ORDER BY id DESC LIMIT 60").fetchall()
     chats = []
+    # Сначала чаты с неразобранными сообщениями (диалога по ним может ещё не быть) —
+    # иначе агент видит сообщение без контекста (инцидент 23.12, 216320457064555@lid).
+    for r in conn.execute(
+            """SELECT source AS messenger, subject FROM messages
+               WHERE analyzed = 0 AND source IN ('whatsapp','telegram')
+               ORDER BY id DESC LIMIT 30""").fetchall():
+        subj = str(r["subject"] or "")
+        if ": " not in subj:
+            continue
+        key = (r["messenger"], subj.split(": ", 1)[1])
+        if key not in chats:
+            chats.append(key)
+        if len(chats) >= 5:
+            break
+    rows = conn.execute("SELECT messenger, chat_id FROM dialogs ORDER BY id DESC LIMIT 60").fetchall()
     for r in rows:
         key = (r["messenger"], r["chat_id"])
         if key not in chats:
             chats.append(key)
-        if len(chats) >= 3:
+        if len(chats) >= 5:
             break
     if not chats:
         return {"text": "АВТОКОНТЕКСТ: активных обращений нет.", "chats": 0}
