@@ -540,11 +540,13 @@ def test_repair_e2e_mock():
         assert REPAIR_REQUESTS[-1].get("serialNumber") == "SN-001", REPAIR_REQUESTS[-1]
         r6 = app.tool_create_dispatch_ticket({
             "type": "repair", "department": "Офис", "location": "Бухгалтерия",
-            "model": "МФУ EPSON L3160", "equipment_id": 16, "description": "Замятие бумаги",
+            "model": "EPSON L3160", "equipment_id": 16, "description": "Замятие бумаги",
             "chat_id": "reg-repair@lid", "messenger": "whatsapp", "ref": "reg-repair:7",
         })
         assert r6.get("ticket_id", "").startswith("REP-"), r6
         assert REPAIR_REQUESTS[-1].get("equipmentId") == 16, REPAIR_REQUESTS[-1]
+        # equipment_id 16 → category 0 из карточки (мок), хотя по тексту «EPSON L3160/Замятие бумаги» было бы 6
+        assert REPAIR_REQUESTS[-1].get("equipmentCategory") == 0, REPAIR_REQUESTS[-1]
     finally:
         app._send_to_bridge = orig
 

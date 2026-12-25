@@ -2053,6 +2053,16 @@ def tool_create_dispatch_ticket(payload: dict) -> dict:
                 _eq_id = None
             if request_type == 3:
                 _eq_id = None  # установка: новую технику ещё нет в реестре, equipmentId не передаём
+            if _eq_id:
+                # Если устройство выбрано из реестра — категория берётся из его карточки (надёжнее текста).
+                try:
+                    for _e in dispatcher.equipment_list(cfg):
+                        if int(_e.get("id") or 0) == _eq_id:
+                            if _e.get("category") is not None:
+                                equipment_category = int(_e["category"])
+                            break
+                except Exception as _exc:  # noqa: BLE001
+                    print(f"[tool] категория по equipment_id: {_exc}")
             result = dispatcher.create_repair_request(
                 cfg, room=room or "—", description=description,
                 equipment_title=model or payload.get("title") or "",
