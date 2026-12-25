@@ -551,6 +551,28 @@ def test_repair_e2e_mock():
         app._send_to_bridge = orig
 
 
+def test_cartridge_printer_selection():
+    """Картридж: при нескольких принтерах в кабинете выбор по картриджу/инв. номеру, иначе ошибка-список."""
+    cb = next(c for c in SNAPSHOT["cartridges"] if c.get("modelName") == "CB435")
+    ce = next(c for c in SNAPSHOT["cartridges"] if c.get("modelName") == "CE285A")
+    cart_cb = dispatcher.match_cartridge(CFG, "CB435")
+    cart_ce = dispatcher.match_cartridge(CFG, "CE285A")
+    p = dispatcher.resolve_cartridge_printer(CFG, cart_cb, "Касса", 22)  # CB435 → id 98
+    assert p and p["id"] == 98, p
+    p2 = dispatcher.resolve_cartridge_printer(CFG, cart_ce, "Регистратура 1 этаж", 7)  # CE285A → id 33
+    assert p2 and p2["id"] == 33, p2
+    p3 = dispatcher.resolve_cartridge_printer(CFG, cart_cb, "Касса", 22, printer="INV-2026-00097")
+    assert p3 and p3["id"] == 98, p3
+    p4 = dispatcher.resolve_cartridge_printer(CFG, cart_cb, "Касса", 22, printer_id=98)
+    assert p4 and p4["id"] == 98, p4
+    try:
+        dispatcher.resolve_cartridge_printer(CFG, cart_ce, "Касса", 22)
+        raise AssertionError("ожидалась ошибка неоднозначности")
+    except dispatcher.DispatcherError as exc:
+        assert "несколько подходящих принтеров" in str(exc), str(exc)
+        assert "INV-2026-00097" in str(exc) and "INV-2026-00099" in str(exc), str(exc)
+
+
 TESTS = [
     ("search: бухгалтерия → кабинет Офиса", test_search_buhgalteria_room_to_department),
     ("search: Дахадаева → отделы", test_search_dahadaeva_departments),
@@ -582,6 +604,7 @@ TESTS = [
     ("исходящие: без эмодзи и дежурных любезностей", test_clean_outgoing_text),
     ("dismiss: мягкое скрытие (hidden=1), текст остаётся для контекста", test_dismiss_is_soft),
     ("РЕМОНТ e2e (мок): REP → трекинг → стадия → чат → закрытие", test_repair_e2e_mock),
+    ("КАРТРИДЖ: выбор принтера среди нескольких в кабинете (по картриджу/инв.№), иначе ошибка-список", test_cartridge_printer_selection),
 ]
 
 

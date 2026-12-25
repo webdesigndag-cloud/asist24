@@ -33,8 +33,9 @@ export function apply(ctx, config = {}) {
         type: 'string',
         description: 'Модель картриджа (например CF283A) или модели техники — для выбора из реестра',
       },
-      equipment_id: { type: 'integer', description: 'ID техники из search_registry (для ремонта — выбранное неисправное устройство; для установки не передавай)' },
+      equipment_id: { type: 'integer', description: 'ID устройства из search_registry: для ремонта — выбранная неисправная единица; для картриджа — принтер/МФУ; для установки не передавай' },
       printer: { type: 'string', description: 'Модель принтера/МФУ из реестра, если известна' },
+      printer_id: { type: 'integer', description: 'ID принтера/МФУ из search_registry (для type=cartridge, если несколько одинаковых или выбран явно)' },
       description: { type: 'string', description: 'Детали: симптомы, кабинет, что нужно' },
       conversation: {
         type: 'string',

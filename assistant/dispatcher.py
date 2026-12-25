@@ -189,6 +189,59 @@ def match_printer(cfg: dict, model: str, room: str | None = None,
     return None
 
 
+def printer_candidates(cfg: dict, model: str = "", room: str | None = None,
+                       department_id: int | None = None) -> list:
+    """Все подходящие принтеры отдела/кабинета; model — модель или инвентарный номер."""
+    needle = _norm(model)
+    out: list = []
+    for item in references(cfg).get("printers", []):
+        if department_id and item.get("departmentId") not in (None, department_id):
+            continue
+        item_room = _norm(item.get("room") or "")
+        if room and item_room != _norm(room):
+            continue
+        name = _norm(item.get("modelName") or item.get("model") or "")
+        inv = _norm(item.get("inventoryNumber") or "")
+        if needle and not (needle in name or name in needle or (inv and needle in inv)):
+            continue
+        out.append(item)
+    return out
+
+
+def _printer_supports_cartridge(item: dict, cartridge_id: int) -> bool:
+    if int(item.get("defaultCartridgeId") or 0) == cartridge_id:
+        return True
+    for supply in (item.get("supplies") or []):
+        if int(supply.get("cartridgeModelId") or 0) == cartridge_id:
+            return True
+    return False
+
+
+def resolve_cartridge_printer(cfg: dict, cartridge: dict, room: str | None,
+                              department_id: int, printer: str | None = None,
+                              printer_id: int | None = None) -> dict | None:
+    """Выбирает принтер для заявки на картридж; при неоднозначности — ошибка со списком."""
+    candidates = printer_candidates(cfg, "" if printer_id else (printer or ""), room, department_id)
+    if printer_id:
+        candidates = [c for c in candidates if int(c.get("id") or 0) == int(printer_id)]
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1:
+        cid = int(cartridge.get("id") or 0)
+        fits = [c for c in candidates if _printer_supports_cartridge(c, cid)]
+        if len(fits) == 1:
+            return fits[0]
+        if fits:
+            candidates = fits
+        labels = [f"{c.get('modelName') or c.get('model') or 'принтер'} (инв. {c.get('inventoryNumber') or '—'})"
+                  for c in candidates]
+        raise DispatcherError(
+            f"несколько подходящих принтеров в кабинете «{room or ''}»: {'; '.join(labels)}. "
+            f"Уточните, на каком именно принтере/МФУ нужно заменить картридж (модель и инвентарный номер), "
+            f"и передайте printer или equipment_id выбранного принтера.")
+    return None
+
+
 def _department_id(cfg: dict, explicit: int | None) -> int:
     if explicit:
         return int(explicit)
@@ -278,14 +331,15 @@ def checked_room(cfg: dict, department_id: int, room: str | None) -> str:
 def create_cartridge_request(cfg: dict, *, room: str, model: str,
                              description: str, priority: str = "normal",
                              issue_type: int = 0, department: str | None = None,
-                             printer: str | None = None) -> dict:
+                             printer: str | None = None,
+                             printer_id: int | None = None) -> dict:
     cartridge = match_cartridge(cfg, model)
     if not cartridge:
         raise DispatcherError(
             f"модель «{model}» не найдена в реестре картриджей — выберите из реестра")
     dept_id = _require_department(cfg, department)
     room = checked_room(cfg, dept_id, room)
-    equipment = match_printer(cfg, printer or "", room, dept_id)
+    equipment = resolve_cartridge_printer(cfg, cartridge, room, dept_id, printer=printer, printer_id=printer_id)
     payload = {
         "departmentId": dept_id,
         "room": room or "—",

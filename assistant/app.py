@@ -2024,9 +2024,14 @@ def tool_create_dispatch_ticket(payload: dict) -> dict:
 
     try:
         if ticket_type == "cartridge":
+            _pid_raw = payload.get("printer_id") or payload.get("equipment_id")
+            try:
+                _pid = int(_pid_raw) if _pid_raw not in (None, "") else None
+            except (TypeError, ValueError):
+                _pid = None
             result = dispatcher.create_cartridge_request(
                 cfg, room=room or "—", model=model, description=description,
-                priority=priority, department=department, printer=printer)
+                priority=priority, department=department, printer=printer, printer_id=_pid)
         else:
             _rt = payload.get("request_type")
             if isinstance(_rt, str):
