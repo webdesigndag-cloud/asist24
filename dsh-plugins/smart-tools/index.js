@@ -215,7 +215,7 @@ export function apply(ctx, config = {}) {
   })));
 
   ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'web_search',
+    name: 'web_price_search',
     description:
       'Поиск цен в магазинах DNS, Яндекс Маркет, Авито, Ozon, Wildberries. Вызывай ТОЛЬКО при явном вопросе ' +
       'о цене («сколько стоит», «цена», «почём», «сколько будет стоить», «по какой цене») — не при простом ' +
