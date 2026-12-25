@@ -2046,11 +2046,18 @@ def tool_create_dispatch_ticket(payload: dict) -> dict:
                     " ".join(str(x or "") for x in (model, payload.get("title"), description)))
             if equipment_category is None:
                 equipment_category = 6  # Прочее — не принтер по умолчанию (и ремонт, и установка)
+            _eq_raw = payload.get("equipment_id")
+            try:
+                _eq_id = int(_eq_raw) if _eq_raw not in (None, "") else None
+            except (TypeError, ValueError):
+                _eq_id = None
+            if request_type == 3:
+                _eq_id = None  # установка: новую технику ещё нет в реестре, equipmentId не передаём
             result = dispatcher.create_repair_request(
                 cfg, room=room or "—", description=description,
                 equipment_title=model or payload.get("title") or "",
                 priority=priority, department=department,
-                request_type=request_type, category=equipment_category,
+                request_type=request_type, category=equipment_category, equipment_id=_eq_id,
                 inventory_number=str(payload.get("inventory_number") or payload.get("inventoryNumber") or "").strip() or None,
                 serial_number=str(payload.get("serial_number") or payload.get("serialNumber") or "").strip() or None)
     except dispatcher.DispatcherError as exc:
